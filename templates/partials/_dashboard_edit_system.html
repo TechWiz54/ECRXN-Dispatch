@@ -279,7 +279,7 @@
                             <!-- master enable switch -->
                             <div class="form-check form-switch mb-4"
                                  data-bs-toggle="tooltip" data-bs-placement="right"
-                                 title="Turn on to merge tone-only stubs with the next voice clip.">
+                                 title="Turn on when your recorder uploads the tones and the voice as separate clips: tones are held and joined to the voice that follows on the same talkgroup.">
                                 <input class="form-check-input" type="checkbox"
                                        id="uploadSplitEnabled" name="split_enabled" value="1">
                                 <label class="form-check-label fw-semibold" for="uploadSplitEnabled">
@@ -295,7 +295,7 @@
                                     <!-- 1. Minimum audio length -->
                                     <div class="mb-3"
                                          data-bs-toggle="tooltip"
-                                         title="The required length for the uploaded audio transmission.">
+                                         title="Shorter uploads are refused. With Split Dispatch on, a short clip is still accepted when it is the voice for held tones (e.g. &quot;Engine 5 respond&quot;).">
                                         <label class="form-label" for="uploadMinVoice">
                                             Required minium audio length&nbsp;(s)
                                         </label>
@@ -313,16 +313,16 @@
                                     <!-- 1. Minimum tail length -->
                                     <div class="mb-3"
                                          data-bs-toggle="tooltip"
-                                         title="After the *last* detected paging tone, require at least this many seconds to decide the clip already contains the full voice message. Shorter ⇒ keep as stub.">
+                                         title="Seconds of speech after the tones that make a complete call, sent straight away. With less, the call waits a few seconds for more voice and is then sent with what it has. Tones with no voice at all are never sent.">
                                         <label class="form-label" for="tailMinVoice">
-                                            Required tail length&nbsp;(s)
+                                            Voice for a complete call&nbsp;(s)
                                         </label>
                                         <input class="form-control" id="tailMinVoice"
                                                name="tail_min_voice_sec" type="number" step="0.1" min="0">
                                     </div>
 
-                                    <!-- 2. VAD speech ratio -->
-                                    <div class="mb-3"
+                                    <!-- 2. VAD speech ratio – not used (voice is measured in seconds), hidden -->
+                                    <div class="mb-3 d-none"
                                          data-bs-toggle="tooltip"
                                          title="WebRTC-VAD speech ratio measured *only* in the tail segment. Values below this mark the upload as tones-only. Set to 0 to disable VAD.">
                                         <label class="form-label" for="vadMinSpeech">
@@ -351,9 +351,9 @@
                                     <!-- 4. Max interval between related clips -->
                                     <div class="mb-3"
                                          data-bs-toggle="tooltip"
-                                         title="If a cached tone-only stub is older than this when the next clip arrives, it is discarded.">
+                                         title="Longest gap from the end of the held tones (or voice) to the start of the next clip for them to be joined. 15 s suits most systems; shorter if unrelated traffic gets joined.">
                                         <label class="form-label" for="maxSplitInterval">
-                                            Max age between clips&nbsp;(s)
+                                            Merge window&nbsp;(s)
                                         </label>
                                         <input class="form-control" id="maxSplitInterval"
                                                name="max_split_interval" type="number" step="1" min="1">

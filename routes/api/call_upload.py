@@ -14,7 +14,7 @@ This version **implements the new data-model**:
 
 from __future__ import annotations
 
-import json, time, threading
+import json, time
 import logging
 import os
 import re
@@ -24,6 +24,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from typing import Dict, List, Tuple, Set, Optional, Any
 from collections import defaultdict
+from functools import partial
 
 from flask import Blueprint, request, jsonify, current_app, g, Response
 from pydub import AudioSegment
@@ -44,6 +45,9 @@ from lib.utility import _parse_to_float
 from lib.vad_module import vad_segments_webrtc_tone_tx
 from routes.decorators import token_required
 from lib.alert_trigger_module import get_triggers_full
+from lib.split_dispatch_module import (
+    tracker as split_tracker, Clip as SplitClip, join_clips, voice_seconds, TONE_GUARD_S,
+)
 
 from lib.address_extractor_module import (
     AddressExtractionService,
@@ -59,10 +63,6 @@ from lib.system_module import (
 _AUDIO_DIR = Path("static/audio")
 _AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 api_call_upload = Blueprint("api_call_upload", __name__)
-
-# pending tone-only stubs ─────────────────────────────────────────────────────
-_pending: Dict[Tuple[int, str], Dict] = {}
-_pending_lock = threading.Lock()
 
 _webrtc_vad = webrtcvad.Vad(2)
 
@@ -160,16 +160,36 @@ def call_upload():
 
     upload_cfg = _load_upload_cfg(db, radio_system_id) or {}
 
+    # Split Dispatch: uploads on one talkgroup are decided in the order they arrive
+    split_key = (radio_system_id, str(request.values.get("talkgroup", 0)))
+    ticket = split_tracker.arrive(split_key) if upload_cfg["split_enabled"] else None
+    if ticket is not None:
+        split_tracker.set_finisher(partial(_finish_held_call, current_app._get_current_object()))
     try:
-        audio_duration, audio_segment = validate_audio(audio_file, min_duration_s=upload_cfg["audio_min_length"])
+        return _handle_upload(db, route_logger, radio_system_id, audio_file, upload_cfg, split_key, ticket)
+    finally:
+        if ticket is not None:
+            split_tracker.leave(split_key, ticket)
+
+
+def _handle_upload(db, route_logger, radio_system_id: int, audio_file, upload_cfg: dict, split_key, ticket):
+    split_on = ticket is not None
+    min_len = upload_cfg["audio_min_length"]
+
+    try:
+        # with Split Dispatch a short clip may still be the voice for held tones ("Engine 5 respond"),
+        # so the length is checked once we know it isn't
+        audio_duration, audio_segment = validate_audio(audio_file, min_duration_s=0.0 if split_on else min_len)
     except AudioValidationError as e:
         route_logger.warning("Audio validation failed: %s", e)
         return _err(str(e), 422)
+    arrived = time.time()
 
     # 2) ---------- call-data ---------------------------------------------------------
     skip_keys = {"key", "system", "radio_system_id", "audio"}
     call_data = {k: v for k, v in request.values.items() if k not in skip_keys}
 
+    recorder_start = _recorder_start_epoch(call_data)
     start_epoch = get_start_epoch(call_data)
 
     call_data.update({
@@ -190,118 +210,99 @@ def call_upload():
 
     # 4) ---------- tone detection -----------------------------------------------------
     try:
-        detect_result = tone_detect(
-            audio_segment,
-            matching_threshold=tone_cfg["matching_threshold"],
-            tone_a_min_length=tone_cfg["tone_a_min_length"],
-            tone_b_min_length=tone_cfg["tone_b_min_length"],
-            fe_snr_above_noise_db=tone_cfg["fe_snr_above_noise_db"],
-            two_tone_max_gap_between_a_b=0.5,  # sec – max A→B gap
-            two_tone_bw_hz=25.0,             # Hz – intra-group stability band
-            two_tone_min_pair_separation_hz=tone_cfg["two_tone_min_pair_separation_hz"],  # Hz – ensure A and B are distinct
-            hi_low_interval=tone_cfg["hi_low_interval"],
-            hi_low_min_alternations=tone_cfg["hi_low_min_alternations"],
-            hi_low_tone_bw_hz=25.0,          # Hz – stability band
-            hi_low_min_pair_separation_hz=25.0,  # Hz – min separation between the two tones
-            long_tone_min_length=tone_cfg["long_tone_min_length"],
-            long_tone_bw_hz=25.0,
-            pulsed_bw_hz=20.0,
-            pulsed_min_cycles=tone_cfg["pulsed_min_cycles"],
-            pulsed_min_on_ms=tone_cfg["pulsed_min_on_ms"],
-            pulsed_max_on_ms=tone_cfg["pulsed_max_on_ms"],
-            pulsed_min_off_ms=tone_cfg["pulsed_min_off_ms"],
-            pulsed_max_off_ms=tone_cfg["pulsed_max_off_ms"],
-            dtmf_min_ms=tone_cfg.get("dtmf_min_ms", 100),
-            dtmf_merge_ms=tone_cfg.get("dtmf_merge_ms", 75),
-            dtmf_start_offset_ms=tone_cfg.get("dtmf_start_offset_ms",-20),
-            dtmf_end_offset_ms=tone_cfg.get("dtmf_end_offset_ms",20),
-            dtmf_sequence_gap_s=tone_cfg.get("dtmf_sequence_gap_s", 0.3),
-        )
+        detect_result = _run_tone_detect(audio_segment, tone_cfg)
     except Exception as e:  # pragma: no cover – defensive
         route_logger.exception("Tone detection failed: %s", e)
         return _err(f"Tone detection failed: {e}", 500)
 
-    call_data.update({
-        "tone_detect": {
-            "two_tone": detect_result.two_tone_result,
-            "long_tone": detect_result.long_result,
-            "hi_low_tone": detect_result.hi_low_result,
-            "pulsed_tone": detect_result.pulsed_result,
-            "dtmf_tone": detect_result.dtmf_result,
-            "mdc_tone": detect_result.mdc_result
-        }
-    })
+    call_data["tone_detect"] = _tone_detect_dict(detect_result)
 
     td = call_data.get("tone_detect") or {}
     _log_tone_detect(route_logger, prefix="[detect]", rsid=radio_system_id, tg=talkgroup, dur_s=audio_duration, td=td)
 
-    detect_has_tones = bool(
-        detect_result.two_tone_result or detect_result.long_result or detect_result.hi_low_result or detect_result.pulsed_result or detect_result.dtmf_result
-    )
+    detect_has_tones = _has_tones(detect_result)
 
-    # 5) ---------- split / stub logic --------------------------------------------------
-    # a) quick short-circuit: if split is OFF we never cache stubs
-    is_stub = False
-
-    if not upload_cfg["split_enabled"]:
-        route_logger.debug("[stub-chk] split disabled → VOICE (no stub)")
-
-    else:
+    # 5) ---------- Split Dispatch: hold tones, join the voice that follows ----------------
+    merged = False
+    if split_on:
         if detect_has_tones:
-            # normal “tones present” path
-            is_stub = _is_tone_only_stub(
-                detection_result   = detect_result,
-                audio_segment      = audio_segment,
-                system_upload_config = upload_cfg,
-                route_logger       = route_logger,
-            )
-
+            spans = _tone_spans(detect_result)
+            voice_from = (spans[-1][1] + TONE_GUARD_S) if spans else 0.0
         else:
-            if _has_cached_stub(radio_system_id, talkgroup):
-                speech_sec, speech_ratio = speech_stats_webrtc(audio_segment)
-                route_logger.debug(
-                    "[stub-chk] voice-only clip while stub open:"
-                    " speech_sec=%.2f tail_min=%.2f",
-                    speech_sec, upload_cfg["tail_min_voice_sec"])
-
-                if speech_sec < upload_cfg["tail_min_voice_sec"]:
-                    is_stub = True
-                    route_logger.debug("[stub-chk] short voice < min → STUB")
-                else:
-                    route_logger.debug("[stub-chk] voice long enough → VOICE")
-            else:
-                route_logger.debug("[stub-chk] no tones & no cached stub → VOICE")
-
-
-
-    # 5a) ---------- cache stub --------------------------------------------------------
-    if is_stub:
-        route_logger.info("%s caching stub seg (tg=%s, dur=%.2fs)",
-                      LOG["stub"], talkgroup, audio_duration)
-        _cache_stub(radio_system_id, talkgroup, audio_segment, audio_duration, call_data, upload_cfg, route_logger)
-        return jsonify(success=True, message="Tone-only stub stored; waiting for voice.", result={"radio_system_id": radio_system_id, "stub": True}), 202
-
-    # 5b) ---------- merge with earlier stubs ------------------------------------------
-    merged, audio_segment, audio_duration, call_data, detect_result_new = _maybe_merge_stub(
-        radio_system_id, talkgroup, audio_segment, audio_duration, call_data, upload_cfg, tone_cfg, route_logger
-    )
-
-    route_logger.info(
-        "%s merged=%s segs=%s final_dur=%.2fs",
-        LOG["merge"], merged,
-        ("voice-only" if not merged else
-         f"{len(audio_segment)}+stub"),  # optional
-        audio_duration)
-
-    # 5c) ---------- Merge tone detect data ------------------------------------------
-    if merged and detect_result_new:
-        detect_result = detect_result_new
-        detect_has_tones = bool(
-            detect_result.two_tone_result or detect_result.long_result or detect_result.hi_low_result or detect_result.pulsed_result or detect_result.dtmf_result
+            voice_from = 0.0
+        clip = SplitClip(
+            seg=audio_segment, duration=audio_duration, call_data=call_data, has_tones=detect_has_tones,
+            voice_s=voice_seconds(audio_segment, voice_from),
+            start=recorder_start if recorder_start is not None else arrived - audio_duration,
+            arrived=arrived,
         )
+        split_tracker.wait_turn(split_key, ticket)
+        decision = split_tracker.decide(split_key, clip, upload_cfg["max_split_interval"],
+                                        upload_cfg["tail_min_voice_sec"])
+        split_tracker.leave(split_key, ticket)
+        route_logger.info("%s [split] sys=%s tg=%s tones=%s speech=%.1fs → %s %s", LOG["stub"], radio_system_id,
+                          talkgroup, detect_has_tones, clip.voice_s, decision.action, decision.reason)
 
+        if decision.action == "hold":
+            return jsonify(success=True, message="Tones held; waiting for the voice.",
+                           result={"radio_system_id": radio_system_id, "stub": True}), 202
+        if decision.action == "ignore":
+            return jsonify(success=True, message="No voice in this clip; still waiting for the voice.",
+                           result={"radio_system_id": radio_system_id, "stub": True}), 200
+        if decision.action == "process" and len(decision.clips) > 1:
+            merged = True
+            audio_segment, audio_duration, call_data = join_clips(decision.clips)
+            detect_result = _run_tone_detect(audio_segment, tone_cfg)
+            call_data["tone_detect"] = _tone_detect_dict(detect_result)
+            _log_tone_detect(route_logger, prefix="[merge-detect]", rsid=radio_system_id, tg=talkgroup,
+                             dur_s=audio_duration, td=call_data["tone_detect"])
+
+    if not merged and audio_duration < min_len:
+        route_logger.warning("Audio validation failed: Audio file is too short: %.2f seconds.", audio_duration)
+        return _err(f"Audio file is too short: {audio_duration:.2f} seconds.", 422)
+
+    route_logger.info("%s merged=%s final_dur=%.2fs", LOG["merge"], merged, audio_duration)
+
+    body, status = _finish_call(db, route_logger, radio_system_id, talkgroup, audio_segment, audio_duration,
+                                call_data, detect_result, merged, tone_cfg, transcribe_cfg)
+    return jsonify(**body), status
+
+
+def _finish_held_call(app, held) -> None:
+    """Process a held Split Dispatch call that had voice but no more came (runs on a background thread)."""
+    with app.app_context():
+        db = app.config["db"]
+        route_logger = app.config["logger"]
+        radio_system_id, _ = held.key
+        try:
+            tone_cfg = _load_tone_cfg(db, radio_system_id) or {}
+            transcribe_cfg = _load_transcribe_cfg(db, radio_system_id) or {}
+            if len(held.clips) > 1:
+                audio_segment, audio_duration, call_data = join_clips(held.clips)
+            else:
+                c = held.clips[0]
+                audio_segment, audio_duration, call_data = c.seg, c.duration, dict(c.call_data)
+            talkgroup = call_data.get("talkgroup", 0)
+            detect_result = _run_tone_detect(audio_segment, tone_cfg)
+            call_data["tone_detect"] = _tone_detect_dict(detect_result)
+            _log_tone_detect(route_logger, prefix="[held-detect]", rsid=radio_system_id, tg=talkgroup,
+                             dur_s=audio_duration, td=call_data["tone_detect"])
+            _finish_call(db, route_logger, radio_system_id, talkgroup, audio_segment, audio_duration,
+                         call_data, detect_result, len(held.clips) > 1, tone_cfg, transcribe_cfg)
+        except Exception as e:
+            route_logger.exception("[split] held call sys=%s tg=%s failed: %s", held.key[0], held.key[1], e)
+
+
+def _finish_call(db, route_logger, radio_system_id: int, talkgroup, audio_segment: AudioSegment,
+                 audio_duration: float, call_data: dict, detect_result, merged: bool,
+                 tone_cfg: dict, transcribe_cfg: dict) -> tuple[dict, int]:
+    """Evaluate triggers, store the call (when it has tones / fires a trigger) and send its alerts."""
+    start_epoch = call_data["start_time"]
+    detect_has_tones = _has_tones(detect_result)
     must_persist = bool(tone_cfg["tone_finder_enabled"] and detect_has_tones)
-
+    call_id = None
+    audio_url = None
+    transcribe_response = None
 
     # 6) ---------- evaluate triggers ---------------------------------------------------
     fired_trigger_data: List[dict] = []
@@ -356,7 +357,6 @@ def call_upload():
         tone_cfg['tone_finder_enabled'], detect_has_tones, merged)
 
     if must_persist:
-        transcribe_response = None
         audio_tones_muted = audio_segment
         audio_normalized = audio_segment
 
@@ -456,7 +456,7 @@ def call_upload():
                 "Failed to store call audio for radio_system_id=%s: %s",
                 radio_system_id, e
             )
-            return _err(f"Failed to store call audio: {e}", 500)
+            return dict(success=False, message=f"Failed to store call audio: {e}", result=[]), 500
 
         # Insert call in to database.
         call_id = _insert_call_record(
@@ -593,7 +593,7 @@ def call_upload():
                    merged, must_persist, len(fired_trigger_data))
 
     # 9) --------- response ------------------------------------------------------------
-    return jsonify(
+    return dict(
         success=True,
         message="Merged call imported" if merged else "Call imported successfully",
         result={
@@ -603,18 +603,70 @@ def call_upload():
         },
     ), 200
 
+
 # -----------------------------------------------------------------------------
 #  (helper) build payload dict once
 # -----------------------------------------------------------------------------
 
+def _run_tone_detect(audio_segment: AudioSegment, tone_cfg: dict) -> ToneDetectionResult:
+    """Tone detection with the system's tone settings."""
+    return tone_detect(
+        audio_segment,
+        matching_threshold=tone_cfg["matching_threshold"],
+        tone_a_min_length=tone_cfg["tone_a_min_length"],
+        tone_b_min_length=tone_cfg["tone_b_min_length"],
+        fe_snr_above_noise_db=tone_cfg["fe_snr_above_noise_db"],
+        two_tone_max_gap_between_a_b=0.5,  # sec – max A→B gap
+        two_tone_bw_hz=25.0,             # Hz – intra-group stability band
+        two_tone_min_pair_separation_hz=tone_cfg["two_tone_min_pair_separation_hz"],  # Hz – ensure A and B are distinct
+        hi_low_interval=tone_cfg["hi_low_interval"],
+        hi_low_min_alternations=tone_cfg["hi_low_min_alternations"],
+        hi_low_tone_bw_hz=25.0,          # Hz – stability band
+        hi_low_min_pair_separation_hz=25.0,  # Hz – min separation between the two tones
+        long_tone_min_length=tone_cfg["long_tone_min_length"],
+        long_tone_bw_hz=25.0,
+        pulsed_bw_hz=20.0,
+        pulsed_min_cycles=tone_cfg["pulsed_min_cycles"],
+        pulsed_min_on_ms=tone_cfg["pulsed_min_on_ms"],
+        pulsed_max_on_ms=tone_cfg["pulsed_max_on_ms"],
+        pulsed_min_off_ms=tone_cfg["pulsed_min_off_ms"],
+        pulsed_max_off_ms=tone_cfg["pulsed_max_off_ms"],
+        dtmf_min_ms=tone_cfg.get("dtmf_min_ms", 100),
+        dtmf_merge_ms=tone_cfg.get("dtmf_merge_ms", 75),
+        dtmf_start_offset_ms=tone_cfg.get("dtmf_start_offset_ms",-20),
+        dtmf_end_offset_ms=tone_cfg.get("dtmf_end_offset_ms",20),
+        dtmf_sequence_gap_s=tone_cfg.get("dtmf_sequence_gap_s", 0.3),
+    )
+
+
+def _tone_detect_dict(det: ToneDetectionResult) -> dict:
+    return {
+        "two_tone": det.two_tone_result,
+        "long_tone": det.long_result,
+        "hi_low_tone": det.hi_low_result,
+        "pulsed_tone": det.pulsed_result,
+        "dtmf_tone": det.dtmf_result,
+        "mdc_tone": det.mdc_result,
+    }
+
+
+def _has_tones(det: ToneDetectionResult) -> bool:
+    return bool(det.two_tone_result or det.long_result or det.hi_low_result or det.pulsed_result or det.dtmf_result)
+
+
 def get_start_epoch(call_data: dict) -> float:
+    """The recorder's start time (see _recorder_start_epoch), else now."""
+    ts = _recorder_start_epoch(call_data)
+    return time.time() if ts is None else ts
+
+
+def _recorder_start_epoch(call_data: dict) -> float | None:
     """
-    Return an epoch-seconds timestamp in UTC.
+    Return the start time the recorder sent, as epoch seconds (UTC), or None when it sent none.
 
     Priority:
       1. A numeric `start_time` field (int/float or numeric-string)
       2. An ISO-8601 `dateTime` field (Zulu or +00:00)
-      3. time.time()  – “now”
 
     Accepted ISO examples:
       • 2025-08-02T22:04:38.123456Z
@@ -630,9 +682,14 @@ def get_start_epoch(call_data: dict) -> float:
         except (TypeError, ValueError):
             pass                       # fall through to dateTime
 
-    # ── 2) ISO string from `dateTime` ────────────────────────────────
+    # ── 2) `dateTime`: epoch seconds (RdioScanner / SDRTrunk) or an ISO string ───
     iso_ts = call_data.get("dateTime")
     if iso_ts:
+        try:
+            n = float(iso_ts)
+            return n / 1000.0 if n > 1e11 else n    # milliseconds → seconds
+        except (TypeError, ValueError):
+            pass
         try:
             iso_ts = str(iso_ts).replace("+00:00", "Z")   # normalise
             try:                                          # with microseconds
@@ -643,8 +700,7 @@ def get_start_epoch(call_data: dict) -> float:
         except Exception:
             pass   # fall through to now()
 
-    # ── 3) default to current time ──────────────────────────────────
-    return time.time()
+    return None
 
 def _make_payload(audio_url: str, cd: Dict, tg: str, sid: int, dur: float) -> Dict:
     payload = {
@@ -671,216 +727,6 @@ def _make_payload(audio_url: str, cd: Dict, tg: str, sid: int, dur: float) -> Di
 
 
     return payload
-
-# -----------------------------------------------------------------------------
-#  stub helpers
-# -----------------------------------------------------------------------------
-
-def _cache_stub(
-        radio_system_id: int,
-        talkgroup: str,
-        audio_segment: AudioSegment,
-        audio_duration: float,
-        call_data: Dict,
-        system_upload_config: Dict,
-        route_logger
-):
-    """
-    Append *seg* to an existing stub or start a new one.
-
-    A stub is discarded and restarted when
-        • gap > max_split_interval    OR
-        • total length > max_split_length
-    """
-    key, now = (radio_system_id, talkgroup), time.time()
-
-    with _pending_lock:
-        entry = _pending.get(key)
-
-        if entry:
-            gap         = now - entry["timestamp_last"]
-            if gap > system_upload_config["max_split_interval"]:
-                route_logger.debug(
-                    "[stub][%s/%s] gap %.1fs > %.1fs → drop %d seg (%.2fs)",
-                    radio_system_id, talkgroup,
-                    gap, system_upload_config["max_split_interval"],
-                    len(entry['segments']), entry['length'])
-                entry = None
-
-        if entry is None:
-            entry = {
-                "segments":        [],          # list[AudioSegment]
-                "start_time":      call_data.get("start_time", now),
-                "timestamp_last":  now,
-                "length":          0.0,
-            }
-
-            _pending[key] = entry
-            route_logger.debug(
-                "[stub][%s/%s] new cache started (start_time=%s)",
-                radio_system_id, talkgroup, entry['start_time'])
-
-        # append / merge
-        entry["segments"].append(audio_segment)
-        entry["length"]        += audio_duration
-        entry["timestamp_last"] = now
-
-        route_logger.debug(
-            "[stub][%s/%s] +chunk len=%.2fs  → total %.2fs (%d seg)",
-            radio_system_id, talkgroup,
-            audio_duration, entry["length"], len(entry["segments"]))
-
-def _merge_timeline_parts(stub_segments: list[AudioSegment], voice_seg: AudioSegment, silence_ms: int) -> tuple[list[dict], float]:
-    """
-    Build a timeline of the merged audio:
-      stub0, silence, stub1, silence, ... stubN, silence, voice
-
-    Returns: (parts, voice_start_s)
-    """
-    parts: list[dict] = []
-    t = 0.0
-    silence_s = silence_ms / 1000.0
-
-    for i, seg in enumerate(stub_segments):
-        d = float(seg.duration_seconds)
-        parts.append({"kind": "stub", "idx": i, "start_s": round(t, 3), "end_s": round(t + d, 3), "dur_s": round(d, 3)})
-        t += d
-
-        parts.append({"kind": "silence", "idx": i, "start_s": round(t, 3), "end_s": round(t + silence_s, 3), "dur_s": round(silence_s, 3)})
-        t += silence_s
-
-    voice_start_s = t
-    vd = float(voice_seg.duration_seconds)
-    parts.append({"kind": "voice", "idx": 0, "start_s": round(t, 3), "end_s": round(t + vd, 3), "dur_s": round(vd, 3)})
-
-    return parts, voice_start_s
-
-def _maybe_merge_stub(
-        radio_system_id: int,
-        talkgroup: str,
-        audio_segment: AudioSegment,
-        audio_duration: float,
-        call_data: dict,
-        upload_cfg: dict,
-        tone_cfg: dict,
-        route_logger,
-):
-    """
-    Return (merged?, audio_seg, audio_dur, call_data, detect_result)
-    """
-    key = (radio_system_id, talkgroup)
-    now = time.time()
-
-    with _pending_lock:
-        entry = _pending.pop(key, None)
-
-    if not entry:
-        route_logger.debug("[merge][%s/%s] no cached stub", *key)
-        return False, audio_segment, audio_duration, call_data, None
-
-    age = now - entry["timestamp_last"]
-    if age > upload_cfg["max_split_interval"]:
-        route_logger.debug(
-            "[merge][%s/%s] last stub %.1fs old > %.1fs → discard",
-            *key, age, upload_cfg["max_split_interval"])
-        return False, audio_segment, audio_duration, call_data, None
-
-    # ── merge ─────────────────────────────────────────────────────────
-    route_logger.debug(
-        "[merge][%s/%s] merging %d stub seg (%.2fs) + voice %.2fs",
-        *key, len(entry["segments"]), entry["length"], audio_duration)
-
-    silence   = AudioSegment.silent(duration=1500)
-    merged_seg = entry["segments"][0]
-    for s in entry["segments"][1:]:
-        merged_seg += silence + s
-    merged_seg += silence + audio_segment
-    merged_dur  = merged_seg.duration_seconds
-
-    # call_data
-    merged_cd = {**call_data,
-                 "start_time": entry["start_time"],
-                 "duration"  : merged_dur}
-
-    det = tone_detect(
-        merged_seg,
-        matching_threshold=tone_cfg["matching_threshold"],
-        tone_a_min_length=tone_cfg["tone_a_min_length"],
-        tone_b_min_length=tone_cfg["tone_b_min_length"],
-        fe_snr_above_noise_db=tone_cfg["fe_snr_above_noise_db"],
-        two_tone_max_gap_between_a_b=0.5,  # sec – max A→B gap
-        two_tone_bw_hz=25.0,             # Hz – intra-group stability band
-        two_tone_min_pair_separation_hz=tone_cfg["two_tone_min_pair_separation_hz"],  # Hz – ensure A and B are distinct
-        hi_low_interval=tone_cfg["hi_low_interval"],
-        hi_low_min_alternations=tone_cfg["hi_low_min_alternations"],
-        hi_low_tone_bw_hz=25.0,          # Hz – stability band
-        hi_low_min_pair_separation_hz=25.0,  # Hz – min separation between the two tones
-        long_tone_min_length=tone_cfg["long_tone_min_length"],
-        long_tone_bw_hz=25.0,
-        pulsed_bw_hz=20.0,
-        pulsed_min_cycles=tone_cfg["pulsed_min_cycles"],
-        pulsed_min_on_ms=tone_cfg["pulsed_min_on_ms"],
-        pulsed_max_on_ms=tone_cfg["pulsed_max_on_ms"],
-        pulsed_min_off_ms=tone_cfg["pulsed_min_off_ms"],
-        pulsed_max_off_ms=tone_cfg["pulsed_max_off_ms"],
-        dtmf_min_ms=tone_cfg.get("dtmf_min_ms", 100),
-        dtmf_merge_ms=tone_cfg.get("dtmf_merge_ms", 75),
-        dtmf_start_offset_ms=tone_cfg.get("dtmf_start_offset_ms",-20),
-        dtmf_end_offset_ms=tone_cfg.get("dtmf_end_offset_ms",20),
-        dtmf_sequence_gap_s=tone_cfg.get("dtmf_sequence_gap_s", 0.3),
-    )
-    merged_cd["tone_detect"] = {
-        "two_tone"  : det.two_tone_result,
-        "long_tone" : det.long_result,
-        "hi_low_tone": det.hi_low_result,
-        "pulsed_tone": det.pulsed_result,
-        "dtmf_tone" : det.dtmf_result,
-        "mdc_tone"  : det.mdc_result,
-    }
-
-    td = merged_cd.get("tone_detect") or {}
-    _log_tone_detect(route_logger, prefix="[merge-detect]", rsid=radio_system_id, tg=talkgroup, dur_s=merged_dur, td=td)
-
-    if route_logger.isEnabledFor(logging.DEBUG):
-        silence_ms = 1500
-
-        stub_n = len(entry["segments"])
-        stub_dur_sum = sum(float(s.duration_seconds) for s in entry["segments"])
-        voice_dur = float(audio_segment.duration_seconds)
-
-        # Your merge code inserts ONE 1500ms silence after EACH stub segment,
-        # including after the last stub right before voice.
-        silence_count = stub_n
-        silence_total = (silence_ms / 1000.0) * silence_count
-
-        expected = stub_dur_sum + silence_total + voice_dur
-        drift = float(merged_dur) - float(expected)
-
-        parts, voice_start_s = _merge_timeline_parts(entry["segments"], audio_segment, silence_ms)
-
-        route_logger.debug(
-            "[merge][%s/%s] done stub_segs=%d stub_dur=%.3fs voice_dur=%.3fs "
-            "silence_ms=%d silence_count=%d silence_total=%.3fs "
-            "merged_dur=%.3fs expected=%.3fs drift=%.3fs "
-            "age=%.2fs start_epoch=%s voice_start=%.3fs",
-            *key,
-            stub_n, stub_dur_sum, voice_dur,
-            silence_ms, silence_count, silence_total,
-            float(merged_dur), float(expected), drift,
-            float(age),
-            entry.get("start_time"),
-            float(voice_start_s),
-        )
-
-        # Heavy but extremely useful when debugging “where did my voice land?”
-        route_logger.debug("[merge][%s/%s] timeline=%s", *key, _dump_json(parts))
-
-    return True, merged_seg, merged_dur, merged_cd, det
-
-def _has_cached_stub(rsid: int, tg: str) -> bool:
-    """True if we currently have an open stub for (rsid, talkgroup)."""
-    with _pending_lock:
-        return (rsid, tg) in _pending
 
 # -----------------------------------------------------------------------------
 #  persistence helpers – tones + mappings
@@ -1362,7 +1208,7 @@ def _load_upload_cfg(db, rsid: int) -> dict:
         "tail_min_voice_sec"   : float(row.get("tail_min_voice_sec",   3.0)),
         "vad_min_speech_ratio" : float(row.get("vad_min_speech_ratio", 0.15)),
         "voice_rms_dbfs"       : float(row.get("voice_rms_dbfs",     -35.0)),
-        "max_split_interval"   : float(row.get("max_split_interval",  30.0)),
+        "max_split_interval"   : float(row.get("max_split_interval",  15.0)),
         "max_split_length"     : float(row.get("max_split_length",    30.0)),
     }
 
@@ -1657,84 +1503,6 @@ def _build_audio_url(rel_path: str) -> str:
 
     rel = rel_path.lstrip("/")  # ensure leading slash stripped
     return f"{base}/{rel}"
-
-# ----------------------------------------------------------------------
-#  WebRTC-VAD: speech statistics  (sec & ratio)
-# ----------------------------------------------------------------------
-def speech_stats_webrtc(seg: AudioSegment,
-                        frame_ms: int = 20) -> tuple[float, float]:
-    """
-    Return (speech_sec, speech_ratio) for *seg* using WebRTC-VAD.
-        • speech_sec   – total seconds of voiced frames
-        • speech_ratio – voiced-frames / total-frames
-    """
-    if len(seg) == 0:
-        return 0.0, 0.0
-
-    seg = seg.set_frame_rate(16_000).set_channels(1).set_sample_width(2)
-    pcm = seg.raw_data
-    bytes_per_frame = int(16_000 * frame_ms / 1000) * 2
-
-    voiced_frames = total_frames = 0
-    for i in range(0, len(pcm), bytes_per_frame):
-        frame = pcm[i:i + bytes_per_frame]
-        if len(frame) < bytes_per_frame:
-            break
-        total_frames += 1
-        if _webrtc_vad.is_speech(frame, 16_000):
-            voiced_frames += 1
-
-    speech_sec   = voiced_frames * frame_ms / 1000.0
-    speech_ratio = voiced_frames / total_frames if total_frames else 0.0
-    return speech_sec, speech_ratio
-
-# ----------------------------------------------------------------------
-#  STUB-CLASSIFICATION HELPER  (no redundant checks)
-# ----------------------------------------------------------------------
-def _is_tone_only_stub(
-        detection_result   : ToneDetectionResult,
-        audio_segment      : AudioSegment,
-        system_upload_config: dict,
-        route_logger,
-) -> bool:
-    """
-    True  → treat upload as *stub* (tones only, to be merged later).
-
-    Preconditions (already checked by caller):
-        • split_enabled is True
-        • at least one paging-tone set is present
-    """
-    spans = _tone_spans(detection_result)
-    if not spans:
-        route_logger.debug("[stub-chk] no tone spans → VOICE")
-        return False
-
-    last_end_s   = spans[-1][1]
-    tail_seg     = audio_segment[int(last_end_s * 1000):]
-    tail_len_s   = tail_seg.duration_seconds
-
-    # ----------- Step 1: any speech at all? --------------------------
-    speech_sec, speech_ratio = speech_stats_webrtc(tail_seg)
-    has_speech = speech_sec > 0.0
-
-    route_logger.debug(
-        "[stub-chk] tail_len=%.2fs  speech_sec=%.2fs  speech_ratio=%.3f",
-        tail_len_s, speech_sec, speech_ratio)
-
-    if not has_speech:
-        route_logger.debug("[stub-chk] tail has NO speech → STUB")
-        return True                         # tones-only
-
-    # ----------- Step 2: is voiced part long enough? -----------------
-    min_voice = system_upload_config["tail_min_voice_sec"]
-    if speech_sec < min_voice:
-        route_logger.debug("[stub-chk] speech %.2fs < min_voice %.2fs → STUB",
-                           speech_sec, min_voice)
-        return True
-
-    route_logger.debug("[stub-chk] speech ≥ min_voice → VOICE")
-    return False
-
 
 def _tone_spans(det: ToneDetectionResult) -> list[tuple[float, float]]:
     """Return *merged*, ordered tone-spans in seconds."""

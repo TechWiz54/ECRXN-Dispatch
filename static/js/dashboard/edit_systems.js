@@ -583,7 +583,7 @@ function populateUpdateUpload (system_data){
     document.getElementById("tailMinVoice")    .value = up.tail_min_voice_sec    ?? 3.0;
     document.getElementById("vadMinSpeech")    .value = up.vad_min_speech_ratio  ?? 0.15;
     document.getElementById("voiceRmsDbfs")    .value = up.voice_rms_dbfs        ?? -35.0;
-    document.getElementById("maxSplitInterval").value = up.max_split_interval    ?? 30.0;
+    document.getElementById("maxSplitInterval").value = up.max_split_interval    ?? 15.0;
     document.getElementById("maxSplitLength")  .value = up.max_split_length      ?? 30.0;
 }
 

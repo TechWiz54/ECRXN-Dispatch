@@ -172,7 +172,7 @@ def add_system_default_settings(db: SQLiteDatabase, radio_system_id: int) -> Non
     """
     # 1) upload / split-dispatch
     ok = db.execute_commit(
-        "INSERT INTO radio_system_upload_settings (radio_system_id) VALUES (?)",
+        "INSERT INTO radio_system_upload_settings (radio_system_id, max_split_interval) VALUES (?, 15)",
         (radio_system_id,),
     )
     if not ok["success"]:
