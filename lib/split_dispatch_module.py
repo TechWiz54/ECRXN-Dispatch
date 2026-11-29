@@ -38,9 +38,11 @@ module_logger = logging.getLogger("icad_dispatch.split_dispatch")
 
 MIN_VOICE_S = 0.5        # less speech than this is a squelch tail or key-up, not voice
 TONE_GUARD_S = 0.35      # skip this long after the last tone: its decay is heard as speech
+VOICE_BAND_HZ = (400, 2800)  # judged in the core voice band, clear of radio filter edges, hum and rumble
+MAX_TONALITY = 0.80      # a frame with this share of its energy in 3 FFT bins is a tone, not speech
 RUN_MIN_S = 0.24         # speech only counts in runs at least this long (radio pops are shorter)
 PEAK_RANGE_DB = 15.0     # ... with at least RUN_MIN_S of frames within this much of the run's loudest
-SYLLABLE_SWING_DB = 3.0  # ... and frame loudness varying at least this much (std, dB); hiss and tones are flat
+SYLLABLE_SWING_DB = 3.0  # ... whose loudness varies at least this much (std, dB); static, even bursty, is flatter
 MAX_FLATNESS = 0.40      # ... and a voice's harmonics in its spectrum (hiss, even fluttering, is ~0.5)
 MORE_VOICE_WAIT_S = 12.0  # a held call with voice waits this long for more voice before it is sent
 UPLOAD_GRACE_S = 60.0    # tones only: the voice still has to be spoken and uploaded, so wait this much longer
@@ -56,9 +58,11 @@ _vad = webrtcvad.Vad(2)
 def voice_seconds(seg: AudioSegment, start_s: float = 0.0, frame_ms: int = 20) -> float:
     """Seconds of real speech in *seg* from *start_s* on.
 
-    WebRTC-VAD alone calls steady radio hiss and tones speech, so a run of VAD speech frames (gaps of up to two
-    frames bridged) only counts when it is at least RUN_MIN_S long, has at least RUN_MIN_S of frames near its
-    loudest (a squelch pop doesn't), and its loudness rises and falls like syllables do (hiss and tones are flat)."""
+    WebRTC-VAD alone calls tones, steady static and a squelch crash speech. So frames that are a pure tone are
+    dropped, and a run of the remaining VAD speech frames (gaps of up to two frames bridged) only counts when it is
+    at least RUN_MIN_S long, at least RUN_MIN_S of it is within PEAK_RANGE_DB of its loudest, those loud frames rise
+    and fall like syllables (a crash dropping to silence doesn't count: only the loud frames are compared), and
+    their spectrum has a voice's peaks rather than hiss's spread. All judged in VOICE_BAND_HZ."""
     seg = seg[int(max(0.0, start_s) * 1000):]
     if len(seg) < frame_ms:
         return 0.0
@@ -66,14 +70,15 @@ def voice_seconds(seg: AudioSegment, start_s: float = 0.0, frame_ms: int = 20) -
     pcm = seg.raw_data
     step = int(16_000 * frame_ms / 1000) * 2
     frames = [pcm[i:i + step] for i in range(0, len(pcm) - step + 1, step)]
-    flags = [_vad.is_speech(f, 16_000) for f in frames]
     samples = np.frombuffer(pcm[:len(frames) * step], dtype=np.int16).astype(np.float64).reshape(len(frames), -1)
-    level = 10 * np.log10(np.mean(samples ** 2, axis=1) + 1.0)          # dB per frame
-    # spectral flatness in the voice band (300-3400 Hz): ~0.5 for hiss, well under for a voice's harmonics
     power = np.abs(np.fft.rfft(samples * np.hanning(samples.shape[1]), axis=1)) ** 2 + 1e-9
     hz_per_bin = 16_000 / samples.shape[1]
-    power = power[:, int(300 / hz_per_bin):int(3400 / hz_per_bin) + 1]
-    flatness = np.exp(np.mean(np.log(power), axis=1)) / np.mean(power, axis=1)
+    power = power[:, int(VOICE_BAND_HZ[0] / hz_per_bin):int(VOICE_BAND_HZ[1] / hz_per_bin) + 1]
+    level = 10 * np.log10(np.mean(power, axis=1))                                 # dB per frame
+    flatness = np.exp(np.mean(np.log(power), axis=1)) / np.mean(power, axis=1)    # ~0.5 hiss, low for a voice
+    tonality = np.sort(power, axis=1)[:, -3:].sum(axis=1) / power.sum(axis=1)     # ~1 for a pure tone
+
+    flags = [_vad.is_speech(f, 16_000) and tonality[i] <= MAX_TONALITY for i, f in enumerate(frames)]
 
     # bridge 1-2 frame dropouts inside speech
     for i in range(1, len(flags) - 1):
@@ -96,7 +101,7 @@ def voice_seconds(seg: AudioSegment, start_s: float = 0.0, frame_ms: int = 20) -
             loud = run >= run.max() - PEAK_RANGE_DB
             if (len(run) >= min_run
                     and np.count_nonzero(loud) >= min_run
-                    and np.std(run) >= SYLLABLE_SWING_DB
+                    and np.std(run[loud]) >= SYLLABLE_SWING_DB
                     and np.percentile(flatness[start:i][loud], 25) <= MAX_FLATNESS):
                 total += len(run)
             start = None
