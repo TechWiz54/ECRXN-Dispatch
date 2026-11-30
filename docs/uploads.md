@@ -78,6 +78,9 @@ thrown away. **Split Dispatch** (on the system's **Upload** tab) joins them:
 - Tones that arrive when the held call already has voice start a **new call**, so two pages aren't run together.
 - A clip with no voice in it (a key-up, static, a squelch tail) is ignored and doesn't count as the voice.
 - Tones that never get any voice are **dropped**: nothing is saved and no alert is sent.
+- The same transmission uploaded again (many recorders send the tones, then the whole call with the tones in it;
+  simulcast and second recorders send copies) is recognised by its start time and used once, so the tones aren't
+  played twice. A dispatcher really toning twice is kept.
 - Uploads on a talkgroup are decided in the order they arrived, so a voice clip that comes in while its tones are
   still being checked waits for them.
 
@@ -90,6 +93,8 @@ Each decision is logged as a `[split]` line (held, joined, sent on its own, drop
 | **Split Dispatch** | On: hold tones and join them to the voice that follows. Off: every upload is its own call | On if tones and voice arrive as separate clips |
 | **Voice for a complete call** (s) | Seconds of speech that make a call complete, so it's sent without waiting. Less voice waits a few seconds for more first | 3 |
 | **Merge window** (s) | Longest gap from the end of the held audio to the start of the next clip for them to be joined | 15 |
+
+New systems start with these values; **Use recommended settings** on the Upload tab puts them back.
 
 | Problem | Try |
 |---|---|

@@ -300,7 +300,7 @@
                                             Required minium audio length&nbsp;(s)
                                         </label>
                                         <input class="form-control" id="uploadMinVoice"
-                                               name="audio_min_length" type="number" step="0.1" min="0">
+                                               name="audio_min_length" type="number" step="0.1" min="0" max="10">
                                     </div>
                                 </div>
                             </div>
@@ -318,7 +318,7 @@
                                             Voice for a complete call&nbsp;(s)
                                         </label>
                                         <input class="form-control" id="tailMinVoice"
-                                               name="tail_min_voice_sec" type="number" step="0.1" min="0">
+                                               name="tail_min_voice_sec" type="number" step="0.1" min="0.5" max="10">
                                     </div>
 
                                     <!-- 2. VAD speech ratio – not used (voice is measured in seconds), hidden -->
@@ -356,7 +356,7 @@
                                             Merge window&nbsp;(s)
                                         </label>
                                         <input class="form-control" id="maxSplitInterval"
-                                               name="max_split_interval" type="number" step="1" min="1">
+                                               name="max_split_interval" type="number" step="1" min="3" max="60">
                                     </div>
 
                                     <!-- 5. max_split_length kept for compatibility, hidden -->
@@ -373,7 +373,14 @@
 
                             </div>
 
+                            <div class="form-text mt-2">
+                                Recommended: minimum length 2 s, voice for a complete call 3 s, merge window 15 s.
+                            </div>
+
                             <!-- Save button -->
+                            <button id="uploadUseRecommended" type="button" class="btn btn-sm btn-outline-secondary mt-3 me-2">
+                                <i class="bi bi-magic"></i> Use recommended settings
+                            </button>
                             <button id="submitUpdateSystemUpload"
                                     type="button"
                                     class="btn btn-sm btn-success mt-3">

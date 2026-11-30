@@ -49,6 +49,9 @@ UPLOAD_GRACE_S = 60.0    # tones only: the voice still has to be spoken and uplo
 TURN_WAIT_S = 30.0       # longest a clip waits for earlier uploads on its talkgroup to be checked
 CLOCK_SLACK_S = 2.0      # slack when comparing timestamps
 JOIN_SILENCE_MS = 1500   # silence put between joined clips
+DUPLICATE_OVERLAP = 0.5  # a clip overlapping a held or just-sent one by this share of the shorter is the same
+                         # transmission uploaded again (the whole call after its tones, simulcast, two recorders)
+RECENT_KEEP_S = 180.0    # how long sent clips are remembered for spotting duplicates
 
 Key = Tuple[int, str]
 
@@ -123,6 +126,16 @@ class Clip:
         return self.start + self.duration
 
 
+def _same_transmission(a: "Clip", b: "Clip") -> bool:
+    """Two uploads of one transmission: both with tones (or both without) and overlapping in time. Recorders often
+    upload the tones, then the whole call again (tones + voice) with the same start; joining those would play the
+    tones twice."""
+    if a.has_tones != b.has_tones:
+        return False
+    overlap = min(a.end, b.end) - max(a.start, b.start)
+    return overlap >= DUPLICATE_OVERLAP * max(0.1, min(a.duration, b.duration))
+
+
 @dataclass
 class Held:
     key: Key
@@ -165,6 +178,7 @@ class SplitTracker:
         self._cv = threading.Condition()
         self._tickets: Dict[Key, List[int]] = {}
         self._held: Dict[Key, Held] = {}
+        self._recent: Dict[Key, List[Clip]] = {}     # clips already sent, for spotting duplicates
         self._seq = itertools.count(1)
         self._gen = itertools.count(1)
         self._finish: Optional[Callable[[Held], None]] = None
@@ -212,6 +226,23 @@ class SplitTracker:
         need_voice_s = max(need_voice_s, MIN_VOICE_S)    # tones alone are never a complete call
         with self._cv:
             held = self._held.get(key)
+
+            # the same transmission uploaded twice: don't make it a second page
+            recent = [c for c in self._recent.get(key, []) if clip.arrived - c.arrived <= RECENT_KEEP_S]
+            self._recent[key] = recent
+            if any(_same_transmission(clip, c) for c in recent):
+                return Decision("ignore", reason="duplicate of a clip already sent")
+            if held:
+                twin = next((c for c in held.clips if _same_transmission(clip, c)), None)
+                if twin is not None:
+                    if clip.duration <= twin.duration + 0.5 and clip.voice_s <= twin.voice_s + MIN_VOICE_S:
+                        return Decision("ignore", reason="duplicate of a held clip")
+                    held.clips[held.clips.index(twin)] = clip          # this copy has more: keep it instead
+                    if held.voice_s >= need_voice_s:
+                        self._take(held)
+                        return Decision("process", list(held.clips), f"joined {held.describe()}")
+                    self._hold(held, window_s)
+                    return Decision("hold", reason=f"holding {held.describe()} (fuller copy of a held clip)")
 
             if held and not self._can_join(held, clip, window_s):
                 gap = clip.start - held.end
@@ -267,6 +298,8 @@ class SplitTracker:
         module_logger.info("[split][%s/%s] holding %s (up to %.0fs)", held.key[0], held.key[1], held.describe(), wait)
 
     def _take(self, held: Held) -> None:
+        """Stop holding *held* because it is being sent now."""
+        self._recent.setdefault(held.key, []).extend(held.clips)
         if held.timer:
             held.timer.cancel()
             held.timer = None

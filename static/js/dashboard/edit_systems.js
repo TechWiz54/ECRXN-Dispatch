@@ -414,6 +414,12 @@ function initFormListeners() {
     // ---------------------------------------------------------------------
     // UPLOAD / SPLIT TAB
     // ---------------------------------------------------------------------
+    on("uploadUseRecommended", "click", () => {
+        document.getElementById("uploadMinVoice").value   = 2;
+        document.getElementById("tailMinVoice").value     = 3;
+        document.getElementById("maxSplitInterval").value = 15;
+    });
+
     on("submitUpdateSystemUpload", "click", (ev) => {
         ev.preventDefault();
         saveUploadSettings();

@@ -2074,6 +2074,15 @@ def update_system_transcribe_settings(db, data: dict) -> dict:
 # ===========================================================================
 # Upload / Split-Dispatch
 # ===========================================================================
+# Upload tab: (lowest, highest, recommended, label). New systems get the recommended values; migration 035
+# put out-of-range values back to them.
+UPLOAD_SETTING_RANGES = {
+    "audio_min_length":   (0.0, 10.0, 2.0, "Minimum audio length"),
+    "tail_min_voice_sec": (0.5, 10.0, 3.0, "Voice for a complete call"),
+    "max_split_interval": (3.0, 60.0, 15.0, "Merge window"),
+}
+
+
 def update_system_upload_settings(db: SQLiteDatabase, payload: dict) -> dict:
     """
     PATCH helper for /upload/settings.
@@ -2092,9 +2101,19 @@ def update_system_upload_settings(db: SQLiteDatabase, payload: dict) -> dict:
 
     sets, params = [], []
     for k, v in payload.items():
-        if k in allowed:
-            sets.append(f"{k}=?")
-            params.append(v if k != "split_enabled" else _bool_like(v))
+        if k not in allowed or (v is None and k != "split_enabled"):
+            continue
+        if k in UPLOAD_SETTING_RANGES:
+            lo, hi, recommended, label = UPLOAD_SETTING_RANGES[k]
+            try:
+                v = float(v)
+            except (TypeError, ValueError):
+                v = float("nan")
+            if not lo <= v <= hi:
+                return {"success": False, "result": [],
+                        "message": f"{label} must be between {lo:g} and {hi:g} seconds ({recommended:g} is recommended)."}
+        sets.append(f"{k}=?")
+        params.append(v if k != "split_enabled" else _bool_like(v))
 
     if not sets:
         return {"success": True, "message": "Nothing to update", "result": []}
