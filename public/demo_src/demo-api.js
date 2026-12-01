@@ -214,7 +214,6 @@
         if (path === "/api/systems/import") return fail("Importing is turned off in the demo. On your own server this creates a system from an export file.");
         if (/^\/api\/systems\/?$/.test(path)) {
             if (method === "POST") {
-                if (S.systems.some(s => +s.system_decimal === +body.system_decimal)) return fail("System decimal already exists");
                 const s = clone(S.systems[0]);
                 const id = nextId();
                 Object.assign(s, { radio_system_id: id, system_decimal: +body.system_decimal, system_name: body.system_name,

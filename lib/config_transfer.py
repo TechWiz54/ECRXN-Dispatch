@@ -278,9 +278,7 @@ def import_system(db, doc: Dict[str, Any], *, system_decimal: Optional[int] = No
     })
     if not created["success"]:
         msg = created["message"]
-        raise ImportError_({"System decimal already exists": "A system with that System ID already exists - "
-                                                             "enter a different System ID.",
-                            "System name already exists": "A system with that name already exists - "
+        raise ImportError_({"System name already exists": "A system with that name already exists - "
                                                           "enter a different name."}.get(msg, msg))
     new_id = created["result"]
     schema = _schema(db)

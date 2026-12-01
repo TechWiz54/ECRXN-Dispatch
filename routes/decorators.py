@@ -119,8 +119,8 @@ def token_required(fn):
         - HTTP header         X-System-ID: <id>
 
     The decorator:
-        1.  Retrieves   api_key & PK for the given system_decimal
-        2.  Verifies    the supplied token matches
+        1.  Retrieves   the systems with the given system_decimal (several may share one)
+        2.  Picks       the one whose api_key matches the token (System ID + API key are unique together)
         3.  Injects     g.radio_system_id   (PK)
                         g.system_decimal    (public id)
                         g.api_token
@@ -173,29 +173,34 @@ def token_required(fn):
             )
 
         db = current_app.config["db"]
-        row = db.execute_query(
+        rows = db.execute_query(
             "SELECT radio_system_id, system_decimal, api_key "
             "FROM   radio_systems "
             "WHERE  system_decimal = ?",
             (sys_dec_id,),
-            fetch_mode="one"
+            fetch_mode="all"
         )
 
-        if not row.get("success"):
-            return api_error(500, row.get("message") or "Database error.", code="db_error")
+        if not rows.get("success"):
+            return api_error(500, rows.get("message") or "Database error.", code="db_error")
 
-        if not row.get("result"):
+        if not rows.get("result"):
             # You can keep 404 if you want “don’t leak existence”, but now it’s JSON.
             return api_error(404, "System not found.", code="system_not_found", extra={"system_decimal": sys_dec_id})
 
-        if not hmac.compare_digest(str(token), str(row["result"]["api_key"] or "")):
+        # several systems can share a System ID (each with its own API key): the key picks one
+        match = None
+        for r in rows["result"]:
+            if hmac.compare_digest(str(token), str(r["api_key"] or "")) and match is None:
+                match = r
+        if match is None:
             return api_error(403, "Invalid token for this system.", code="invalid_token", extra={"system_decimal": sys_dec_id})
 
         # ── expose for downstream handlers ───────────────────────
-        g.radio_system_id = row["result"]["radio_system_id"]   # internal PK
-        g.system_decimal  = row["result"]["system_decimal"]    # public id
+        g.radio_system_id = match["radio_system_id"]   # internal PK
+        g.system_decimal  = match["system_decimal"]    # public id
         g.api_token       = token
-        g.radio_system    = row["result"]
+        g.radio_system    = match
 
         return fn(*args, **kwargs)
 

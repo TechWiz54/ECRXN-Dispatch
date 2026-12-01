@@ -118,9 +118,8 @@ def add_system(db: SQLiteDatabase, system_data: dict) -> dict:
     if not system_data.get("system_name"):
         return {"success": False, "message": "System name field is required", "result": None}
 
-    # uniqueness checks (cheap indexed lookups)
-    if check_for_system(db, system_decimal=system_data["system_decimal"]):
-        return {"success": False, "message": "System decimal already exists", "result": None}
+    # uniqueness: the name. Several systems may share a System ID; each gets its own API key, and the
+    # System ID + API key pair is what an upload is matched on.
     if check_for_system(db, system_name=system_data["system_name"]):
         return {"success": False, "message": "System name already exists", "result": None}
 
@@ -929,6 +928,17 @@ def update_system_general(db: SQLiteDatabase, system_data: dict) -> dict:
         if stream_url != old_stream:
             sets.append("stream_url = ?")
             params.append(stream_url)
+
+    # System ID + API key must stay unique together (that pair picks the system for an upload)
+    new_decimal = system_decimal if system_decimal is not None else old_decimal
+    new_key = api_key if api_key_present and api_key else old_key
+    clash = db.execute_query(
+        "SELECT system_name FROM radio_systems WHERE system_decimal = ? AND api_key = ? AND radio_system_id <> ?",
+        (new_decimal, new_key, radio_system_id), fetch_mode="one")
+    if clash.get("result"):
+        return {"success": False, "result": [],
+                "message": f'"{clash["result"]["system_name"]}" already has this System ID and API key. '
+                           f'Systems can share a System ID, but each needs its own API key.'}
 
     # api_key: only if included in payload AND changed
     if api_key_present:

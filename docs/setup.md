@@ -132,6 +132,11 @@ sends needs a system in ECRXN Dispatch with that **System ID**, or those calls g
 add a system for each (each can use the same API key: on the General tab you can type a custom one), or tick
 only the systems you want in the downstream's settings.
 
+**One RDIO system, several ECRXN systems.** To handle some talkgroups separately (their own alert channels,
+Facebook Page or settings), add two systems with the **same System ID**. Each gets its own API key; in RDIO add a
+downstream per system with that system's key and tick the talkgroups it should get. The key decides which system a
+call goes to.
+
 **5. Watch calls arrive.** The **Dashboard** lists every call with tones (**Tone hits**) and refreshes every
 15 seconds. Switch to **Tones without a trigger** to see each tone heard that no trigger covers yet: how often,
 when and on which talkgroup, in pages you can sort and search. **Add trigger** turns one into a trigger (or adds
@@ -265,7 +270,7 @@ the tray icon's **Settings…** changes the port, alert link address, timezone a
 |---|---|
 | Uploader gets `missing_token` (401) | It isn't sending the API key |
 | `missing_system_id` (400) / `system_not_found` (404) | The System ID is missing or doesn't match a system. With several systems in one downstream, only some may fail: add a system for each number it sends ([above](#first-steps)) |
-| `invalid_token` (403) | The API key belongs to a different system |
+| `invalid_token` (403) | No system with that System ID has this API key: check both match the system's General tab |
 | 200 (or "success") but nothing on the Dashboard | Tone Finder is off on that system, or there were no tones. Calls that match no trigger aren't kept while Tone Finder is off |
 | Calls fail or no audio is saved | Check `log/icad_dispatch.log`. On Linux, ffmpeg may be missing: re-run the installer |
 | Other devices can't open the dashboard | Run the setup again with the firewall option ticked (Linux: open the port) |

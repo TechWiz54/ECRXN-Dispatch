@@ -19,6 +19,10 @@ Every upload needs the system's **API key** and **System ID** (both on **Radio S
 | API key | header `Authorization: Bearer <key>`, or field `key` |
 | System ID | field `system` or `system_id`, or header `X-System-ID` |
 
+The two together pick the system. Several systems can share a System ID, each with its own API key: for example
+two systems fed by separate downstreams of one RDIO system, each sending different talkgroups. One API key can also
+be used by systems with different System IDs (one downstream sending several RDIO systems).
+
 ## Fields
 
 | Field | |

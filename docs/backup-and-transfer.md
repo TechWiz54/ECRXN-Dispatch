@@ -11,7 +11,8 @@ for moving to a new computer, or for setting up a second server the same way.
   with **everything** for that system: every tab (upload, storage, tones, AI, every alert channel with its
   messages, webhook URLs, tokens and passwords) plus all its triggers, their tones and their own alerts, and its trigger groups with their alerts, members and order.
 - **Import:** **Radio Systems → Import** (next to **Add System**) creates a new system from such a file. If this
-  server already has one with the same System ID or name, enter a new one in the boxes.
+  server already has one with the same name, enter a new one in the box (the System ID may be the same as another
+  system's: the new system gets its own API key).
 
 The imported system works straight away with every alert as it was. It gets a **new upload API key**, so point
 your uploader at the new key. Not included: call history (calls, tone hits) and uploaded Facebook backgrounds.
