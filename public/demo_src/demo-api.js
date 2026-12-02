@@ -300,6 +300,12 @@
                 S.notifiers[id] = clone(S.blankNotifiers);
                 // new triggers: in the system's alert on every notifier, like a real server
                 Object.keys(S.notifiers[id].system_includes || {}).forEach(k => { S.notifiers[id].system_includes[k] = 1; });
+                // groups ticked in the Add Trigger box
+                delete t.group_ids;
+                (body.group_ids || []).forEach(gid => {
+                    const g = S.groups.find(x => +x.alert_trigger_group_id === +gid && +x.radio_system_id === sid);
+                    if (g) (g.trigger_ids = g.trigger_ids || []).push(id);
+                });
                 return { status: 201, body: { success: true, message: `Trigger '${t.alert_trigger_name || ""}' created.`, result: { alert_trigger_id: id } } };
             }
             let list = S.triggers.filter(t => +t.radio_system_id === sid);

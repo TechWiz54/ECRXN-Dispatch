@@ -275,6 +275,7 @@ def import_system(db, doc: Dict[str, Any], *, system_decimal: Optional[int] = No
         "system_decimal": system_decimal or src.get("system_decimal"),
         "system_name": (system_name or src.get("system_name") or "").strip(),
         "stream_url": src.get("stream_url"),
+        "system_talkgroups": src.get("system_talkgroups"),
     })
     if not created["success"]:
         msg = created["message"]

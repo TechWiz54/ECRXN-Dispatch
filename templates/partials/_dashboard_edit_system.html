@@ -203,6 +203,16 @@
                             </div>
 
                             <div class="mb-3">
+                                <label for="updateSystemTalkgroups" class="form-label">Talkgroups (optional)</label>
+                                <input id="updateSystemTalkgroups" class="form-control" type="text" name="system_talkgroups"
+                                       placeholder="Every talkgroup" autocomplete="off" spellcheck="false">
+                                <div class="form-text">Only take these talkgroups, e.g. <code>100, 101, 2001-2010</code>.
+                                    For one uploader feeding several systems, give them the same System ID and API key:
+                                    each call goes to every system listing its talkgroup, or, if none lists it, to every
+                                    system left blank.</div>
+                            </div>
+
+                            <div class="mb-3">
                                 <label for="updateSystemApiKey" class="form-label">API&nbsp;Key</label>
 
                                 <div class="input-group">

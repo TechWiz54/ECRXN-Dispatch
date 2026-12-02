@@ -2,6 +2,7 @@ import hmac
 from functools import wraps
 from typing import Optional
 
+from lib.system_talkgroups import pick_systems
 from flask import redirect, url_for, session, request, jsonify, current_app, render_template, flash, abort, g
 
 
@@ -120,7 +121,8 @@ def token_required(fn):
 
     The decorator:
         1.  Retrieves   the systems with the given system_decimal (several may share one)
-        2.  Picks       the one whose api_key matches the token (System ID + API key are unique together)
+        2.  Picks       those whose api_key matches the token, then by talkgroup: every one listing the call's
+                        talkgroup, else every one with no list (g.radio_system_ids; the upload goes to each)
         3.  Injects     g.radio_system_id   (PK)
                         g.system_decimal    (public id)
                         g.api_token
@@ -174,7 +176,7 @@ def token_required(fn):
 
         db = current_app.config["db"]
         rows = db.execute_query(
-            "SELECT radio_system_id, system_decimal, api_key "
+            "SELECT radio_system_id, system_decimal, api_key, system_name, system_talkgroups "
             "FROM   radio_systems "
             "WHERE  system_decimal = ?",
             (sys_dec_id,),
@@ -188,15 +190,25 @@ def token_required(fn):
             # You can keep 404 if you want “don’t leak existence”, but now it’s JSON.
             return api_error(404, "System not found.", code="system_not_found", extra={"system_decimal": sys_dec_id})
 
-        # several systems can share a System ID (each with its own API key): the key picks one
-        match = None
-        for r in rows["result"]:
-            if hmac.compare_digest(str(token), str(r["api_key"] or "")) and match is None:
-                match = r
-        if match is None:
+        # several systems can share a System ID: the API key picks them, then the talkgroup picks one
+        keyed = [r for r in rows["result"] if hmac.compare_digest(str(token), str(r["api_key"] or ""))]
+        if not keyed:
             return api_error(403, "Invalid token for this system.", code="invalid_token", extra={"system_decimal": sys_dec_id})
+        is_conn_test = (str(request.values.get("test", "")).strip().lower() in ("1", "true", "yes", "on")
+                        and "audio" not in request.files)
+        talkgroup = request.values.get("talkgroup")
+        targets = keyed[:1] if is_conn_test else pick_systems(keyed, talkgroup)
+        if not targets:
+            return api_error(404, f"Talkgroup {talkgroup} isn't in the talkgroup list of any system with this System ID "
+                                  f"and API key.", code="talkgroup_not_assigned",
+                             extra={"system_decimal": sys_dec_id, "talkgroup": talkgroup,
+                                    "hint": "Add it to a system's Talkgroups (General tab), or leave a system's "
+                                            "list empty to take every talkgroup nobody lists."})
+
+        match = targets[0]
 
         # ── expose for downstream handlers ───────────────────────
+        g.radio_system_ids = [t["radio_system_id"] for t in targets]   # every system taking this call
         g.radio_system_id = match["radio_system_id"]   # internal PK
         g.system_decimal  = match["system_decimal"]    # public id
         g.api_token       = token

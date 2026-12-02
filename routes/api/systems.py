@@ -1598,6 +1598,14 @@ def triggers_collection(radio_system_id: int):
     # NEW: ensure trigger-level child rows exist (pushover row, etc.)
     _ensure_trigger_child_rows(db, trig_id)
 
+    # groups chosen in the Add Trigger box
+    group_ids = raw.get("group_ids")
+    if isinstance(group_ids, str):
+        group_ids = [g for g in group_ids.split(",") if g.strip()]
+    if group_ids:
+        from lib.trigger_group_module import set_trigger_groups
+        set_trigger_groups(db, radio_system_id, trig_id, group_ids)
+
     return jsonify({
         "success": True,
         "message": f"Trigger '{payload.get('alert_trigger_name','')}' created.",

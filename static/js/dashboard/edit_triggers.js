@@ -455,13 +455,41 @@ document.getElementById("addTriggerBtn").addEventListener("click", () => {
     modalForm.modalSystemId.value  = curSys;
     modalForm.modalTriggerId.value = "";
     document.getElementById("triggerModalLabel").textContent = "Add Trigger";
+    renderModalGroupPills(groupRows);
 });
+
+/** Group pills in the Add Trigger box: one per group of the system, tap to put the new trigger in it. */
+function renderModalGroupPills(groups) {
+    const wrap = document.getElementById("modalTriggerGroups");
+    const help = document.getElementById("modalTriggerGroupsHelp");
+    if (!wrap) return;
+    if (!groups || !groups.length) {
+        wrap.innerHTML = "";
+        if (help) help.textContent = "This system has no groups yet (make them on the Triggers page).";
+        return;
+    }
+    if (help) help.textContent = "Tap a group to put the trigger in it.";
+    wrap.innerHTML = groups.map(g => {
+        const id = `modal-g-${g.alert_trigger_group_id}`;
+        return `<input type="checkbox" class="btn-check" id="${id}" autocomplete="off" data-group-id="${g.alert_trigger_group_id}">
+            <label class="grp-pick" for="${id}" style="--grp:${esc(g.group_color)}">
+                <i class="bi bi-check-lg grp-pick-on" aria-hidden="true"></i><i class="bi bi-plus-lg grp-pick-off" aria-hidden="true"></i>
+                <span class="grp-pick-name">${esc(g.group_name)}</span></label>`;
+    }).join("");
+}
+
+/** The groups ticked in the Add Trigger box */
+function modalGroupIds() {
+    return [...document.querySelectorAll("#modalTriggerGroups .btn-check:checked")].map(x => Number(x.dataset.groupId));
+}
+
 
 /** Create or update a trigger */
 modalForm.addEventListener("submit", async ev => {
     ev.preventDefault();
     const data  = Object.fromEntries(new FormData(modalForm).entries());
     const isNew = !data.alert_trigger_id;
+    if (isNew) data.group_ids = modalGroupIds();
     const url   = isNew
         ? `/api/systems/${curSys}/triggers`
         : `/api/systems/${curSys}/triggers/${data.alert_trigger_id}`;
@@ -470,6 +498,7 @@ modalForm.addEventListener("submit", async ev => {
     if (!rsp.success) { showAlert(rsp.message, "danger"); return; }
 
     bootstrap.Modal.getInstance(modalEl).hide();
+    if (isNew && data.group_ids.length) { await loadGroups(); renderGroups(); }
     await reloadTriggerSelect(rsp.result.alert_trigger_id);
     showAlert(rsp.message, "success");
 });

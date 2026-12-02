@@ -158,6 +158,33 @@ def call_upload():
     if not audio_file:
         return _err("audio field (file) is required", 400)
 
+    # Systems sharing a System ID + API key take the talkgroups they list (see token_required): the call goes to
+    # each of them, every one with its own tone settings, triggers and alerts.
+    targets = list(getattr(g, "radio_system_ids", None) or [radio_system_id])
+    if len(targets) == 1:
+        return _upload_for_system(db, route_logger, targets[0], audio_file)
+    route_logger.info("upload tg=%s goes to %d systems: %s", request.values.get("talkgroup"), len(targets), targets)
+    done = []
+    for rsid in targets:
+        try:
+            audio_file.stream.seek(0)
+        except Exception:
+            pass
+        rv = _upload_for_system(db, route_logger, rsid, audio_file)
+        resp, status = (rv if isinstance(rv, tuple) else (rv, rv.status_code))
+        done.append((rsid, resp, status))
+    # answer with the first system that took it (2xx), listing what each system did
+    rsid, resp, status = next((d for d in done if 200 <= d[2] < 300), done[0])
+    body = resp.get_json(silent=True) or {}
+    result = body.get("result") if isinstance(body.get("result"), dict) else {}
+    result["systems"] = [{"radio_system_id": r, "status": st, "message": (rp.get_json(silent=True) or {}).get("message")}
+                         for r, rp, st in done]
+    body["result"] = result
+    return jsonify(body), status
+
+
+def _upload_for_system(db, route_logger, radio_system_id: int, audio_file):
+    """One system's handling of the upload: Split Dispatch order, then detect, match, store and alert."""
     upload_cfg = _load_upload_cfg(db, radio_system_id) or {}
 
     # Split Dispatch: uploads on one talkgroup are decided in the order they arrive

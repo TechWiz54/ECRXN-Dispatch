@@ -6,6 +6,7 @@ from pathlib import Path
 
 from lib.facebook_module import background_info as fb_background_info
 from lib.sqlite_module import SQLiteDatabase
+from lib.system_talkgroups import normalize_talkgroups
 from lib.utility import _generate_api_key, _norm_str
 
 module_logger = logging.getLogger("icad_dispatch.system_handler")
@@ -123,6 +124,11 @@ def add_system(db: SQLiteDatabase, system_data: dict) -> dict:
     if check_for_system(db, system_name=system_data["system_name"]):
         return {"success": False, "message": "System name already exists", "result": None}
 
+    try:
+        talkgroups = normalize_talkgroups(system_data.get("system_talkgroups"))
+    except ValueError as e:
+        return {"success": False, "message": f"Talkgroups: {e}", "result": None}
+
     api_key = _generate_api_key()
 
     # 2) atomic create
@@ -131,14 +137,15 @@ def add_system(db: SQLiteDatabase, system_data: dict) -> dict:
 
         parent = db.execute_commit(
             """
-            INSERT INTO radio_systems (system_decimal, system_name, stream_url, api_key)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO radio_systems (system_decimal, system_name, stream_url, api_key, system_talkgroups)
+            VALUES (?, ?, ?, ?, ?)
             """,
             (
                 int(system_data["system_decimal"]),
                 system_data["system_name"],
                 system_data.get("stream_url"),
                 api_key,
+                talkgroups,
             ),
             return_row_id=True,
         )
@@ -379,7 +386,8 @@ def get_systems(
     """
     if not include_config:
         base = """
-               SELECT rs.radio_system_id, rs.system_decimal, rs.system_name, rs.stream_url, rs.api_key
+               SELECT rs.radio_system_id, rs.system_decimal, rs.system_name, rs.stream_url, rs.api_key,
+                      rs.system_talkgroups
                FROM radio_systems AS rs \
                """
     else:
@@ -390,6 +398,7 @@ def get_systems(
                    rs.system_name,
                    rs.stream_url,
                    rs.api_key,
+                   rs.system_talkgroups,
 
                    -- upload
                    rsus.split_enabled,
@@ -603,6 +612,7 @@ def get_systems(
             "system_name": row["system_name"],
             "stream_url": row["stream_url"],
             "api_key": row["api_key"],
+            "system_talkgroups": row.get("system_talkgroups"),
         }
 
         if include_config:
@@ -870,6 +880,7 @@ def update_system_general(db: SQLiteDatabase, system_data: dict) -> dict:
       - system_name     (optional; updates if truthy)
       - stream_url      (optional; updates if provided, even blank)
       - api_key         (optional; updates if provided and changed)
+      - system_talkgroups (optional; "100, 101, 2001-2010", blank = every talkgroup)
     """
     try:
         radio_system_id = int(system_data.get("radio_system_id") or 0)
@@ -891,12 +902,18 @@ def update_system_general(db: SQLiteDatabase, system_data: dict) -> dict:
         if api_key is not None:
             api_key = str(api_key).strip()
 
+        tg_present = "system_talkgroups" in system_data
+        try:
+            talkgroups = normalize_talkgroups(system_data.get("system_talkgroups")) if tg_present else None
+        except ValueError as e:
+            return {"success": False, "message": f"Talkgroups: {e}", "result": []}
+
     except ValueError:
         return {"success": False, "message": "One or more fields are not of the right data type.", "result": []}
 
     # Load current values (so we can do “update only if changed” like your original)
     cur = db.execute_query(
-        "SELECT system_decimal, system_name, stream_url, api_key "
+        "SELECT system_decimal, system_name, stream_url, api_key, system_talkgroups "
         "FROM radio_systems WHERE radio_system_id = ?",
         (radio_system_id,),
         fetch_mode="one",
@@ -929,16 +946,11 @@ def update_system_general(db: SQLiteDatabase, system_data: dict) -> dict:
             sets.append("stream_url = ?")
             params.append(stream_url)
 
-    # System ID + API key must stay unique together (that pair picks the system for an upload)
-    new_decimal = system_decimal if system_decimal is not None else old_decimal
-    new_key = api_key if api_key_present and api_key else old_key
-    clash = db.execute_query(
-        "SELECT system_name FROM radio_systems WHERE system_decimal = ? AND api_key = ? AND radio_system_id <> ?",
-        (new_decimal, new_key, radio_system_id), fetch_mode="one")
-    if clash.get("result"):
-        return {"success": False, "result": [],
-                "message": f'"{clash["result"]["system_name"]}" already has this System ID and API key. '
-                           f'Systems can share a System ID, but each needs its own API key.'}
+    # Systems may share a System ID + API key: each call goes to every one listing its talkgroup, else to every
+    # one with no list (lib/system_talkgroups.py), so there's nothing to refuse here
+    if tg_present and (talkgroups or None) != (cur_row.get("system_talkgroups") or None):
+        sets.append("system_talkgroups = ?")
+        params.append(talkgroups)
 
     # api_key: only if included in payload AND changed
     if api_key_present:

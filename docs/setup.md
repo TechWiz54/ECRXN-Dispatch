@@ -132,15 +132,24 @@ sends needs a system in ECRXN Dispatch with that **System ID**, or those calls g
 add a system for each (each can use the same API key: on the General tab you can type a custom one), or tick
 only the systems you want in the downstream's settings.
 
-**One RDIO system, several ECRXN systems.** To handle some talkgroups separately (their own alert channels,
-Facebook Page or settings), add two systems with the **same System ID**. Each gets its own API key; in RDIO add a
-downstream per system with that system's key and tick the talkgroups it should get. The key decides which system a
-call goes to.
+**One RDIO system, several ECRXN systems.** For example one RDIO system carrying several counties, each on its own
+talkgroups, or Fire and EMS kept as separate systems with their own alerts, Facebook Page or settings:
+
+1. Add the systems, all with the **same System ID** (the RDIO system's).
+2. Copy the first system's **API key** (General tab) and paste it into the others' **API Key** (Edit), so they all
+   share one key.
+3. Optional: in a system's **Talkgroups** box list the talkgroups it should get, e.g. `100, 101, 2001-2010`.
+4. In RDIO, one downstream with that System ID and key, sending all the talkgroups.
+
+Each call goes to **every** system that lists its talkgroup. If no system lists it, it goes to every system whose
+box is empty. So two systems with empty boxes (or both listing a talkgroup) both get the call, each with its own
+triggers and alerts. If no system takes a talkgroup, the upload gets *talkgroup_not_assigned*, so it shows in RDIO.
+(Separate downstreams, one per system with its own key, work too.)
 
 **5. Watch calls arrive.** The **Dashboard** lists every call with tones (**Tone hits**) and refreshes every
 15 seconds. Switch to **Tones without a trigger** to see each tone heard that no trigger covers yet: how often,
 when and on which talkgroup, in pages you can sort and search. **Add trigger** turns one into a trigger (or adds
-it to an existing one), and it drops off the list.
+it to an existing one), and it drops off the list. Its box also lets you pick the **groups** to put the new trigger in.
 
 **6. Set up alerts.** See [Alerts](alerts.md). Each system has its own alert settings, and each trigger can also
 send its own alert to a different channel, group or Page.
@@ -271,6 +280,7 @@ the tray icon's **Settings…** changes the port, alert link address, timezone a
 | Uploader gets `missing_token` (401) | It isn't sending the API key |
 | `missing_system_id` (400) / `system_not_found` (404) | The System ID is missing or doesn't match a system. With several systems in one downstream, only some may fail: add a system for each number it sends ([above](#first-steps)) |
 | `invalid_token` (403) | No system with that System ID has this API key: check both match the system's General tab |
+| `talkgroup_not_assigned` (404) | Systems share this System ID and key and none takes the call's talkgroup: add it to a system's **Talkgroups**, or leave a system's box empty to take the rest |
 | 200 (or "success") but nothing on the Dashboard | Tone Finder is off on that system, or there were no tones. Calls that match no trigger aren't kept while Tone Finder is off |
 | Calls fail or no audio is saved | Check `log/icad_dispatch.log`. On Linux, ffmpeg may be missing: re-run the installer |
 | Other devices can't open the dashboard | Run the setup again with the firewall option ticked (Linux: open the port) |

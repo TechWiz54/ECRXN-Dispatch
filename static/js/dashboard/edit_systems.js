@@ -539,6 +539,7 @@ function populateUpdateGeneral(system_data) {
     updateSystemDecimal.value = system_data.system_decimal;
     updateSystemName.value = system_data.system_name;
     updateSystemStreamURL.value = system_data.stream_url;
+    document.getElementById("updateSystemTalkgroups").value = system_data.system_talkgroups || "";
 }
 
 function gatherGeneralFormData () {
@@ -550,6 +551,7 @@ function gatherGeneralFormData () {
         system_decimal  : Number(q("#updateSystemDecimal")),
         system_name     : q("#updateSystemName").trim(),
         stream_url      : q("#updateSystemStreamURL").trim(),
+        system_talkgroups : q("#updateSystemTalkgroups").trim(),
         api_key         : q("#updateSystemApiKey").trim(),   // ✅ add this
     };
 }
@@ -3024,6 +3026,7 @@ async function renderSystemCards() {
               <div class="mt-3 min-w-0">
                 <div class="sys-card-name text-truncate" title="${_escHtml(sys.system_name)}">${_escHtml(sys.system_name)}</div>
                 <div class="text-secondary">System ID ${_escHtml(sys.system_decimal)}</div>
+                ${sys.system_talkgroups ? `<div class="text-secondary small text-truncate" title="${_escHtml(sys.system_talkgroups)}"><i class="bi bi-diagram-3 me-1"></i>Talkgroups ${_escHtml(sys.system_talkgroups)}</div>` : ""}
               </div>
               <div class="row g-2 sys-card-stats mt-auto">
                 <div class="col-4">
