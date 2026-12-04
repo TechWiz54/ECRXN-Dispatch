@@ -24,17 +24,13 @@ module_logger = logging.getLogger("icad_dispatch.webhook_module")
 
 USER_AGENT = "ECRXN-Dispatch-Webhook"
 
-# keys a new system starts with (the ECRXN Dispatch Calls WordPress plugin reads these)
+# keys a new system starts with: what the ECRXN Dispatch Calls WordPress plugin shows (add more as you like,
+# e.g. transcript = {transcript}, address = {address})
 DEFAULT_FIELDS: List[Dict[str, str]] = [
     {"key": "departments", "value": "{trigger_list}"},
     {"key": "time", "value": "{timestamp_readable}"},
     {"key": "timestamp", "value": "{timestamp}"},
     {"key": "audio_url", "value": "{audio_url}"},
-    {"key": "transcript", "value": "{transcript}"},
-    {"key": "address", "value": "{address}"},
-    {"key": "incident", "value": "{incident_type}"},
-    {"key": "talkgroup", "value": "{talkgroup_name}"},
-    {"key": "system", "value": "{system_name}"},
 ]
 
 

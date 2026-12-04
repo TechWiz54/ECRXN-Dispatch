@@ -140,7 +140,7 @@ address: your own website, a script, or a service. It's Make without anything Ma
 |---|---|
 | **Webhook URL** | Where the alert is POSTed |
 | **Secret** | Optional; sent as `Authorization: Bearer <secret>` and `X-Webhook-Secret`, so the site can check it's you. **Generate** makes a random one |
-| **Keys and values** | The JSON sent. A new system starts with `departments`, `time`, `timestamp`, `audio_url`, `transcript`, `address`, `incident`, `talkgroup`, `system` |
+| **Keys and values** | The JSON sent. A new system starts with `departments` (`{trigger_list}`), `time`, `timestamp` and `audio_url`; add more (e.g. `transcript` = `{transcript}`) as you like |
 | **Also send the audio file** | Off = JSON. On = form data with the file in `audio` |
 
 A trigger or group left without a secret or keys uses the system's. Keys that come out empty are left out.
@@ -148,15 +148,16 @@ A trigger or group left without a secret or keys uses the system's. Keys that co
 ### Calls on a WordPress site
 
 The **ECRXN Dispatch Calls** plugin (its own download, not part of this program) shows the calls on a WordPress
-site: a box for the homepage with the newest calls (`[ecrxn_latest_calls count="2"]`) and a call archive page with
-every call, filterable by department. Each call has a player that plays the audio from your ECRXN Dispatch server;
-no audio files are stored on the website.
+site. Each call reads *Dispatched at* and the time, its departments, and a player that plays the audio from your
+ECRXN Dispatch server; no audio files are stored on the website.
 
-1. Install the plugin zip (**Plugins → Add New → Upload Plugin**) and activate it. It makes the archive page.
-2. **Settings → ECRXN Dispatch Calls** shows the **Webhook URL** and **Secret** to use.
+1. Install the plugin zip (**Plugins → Add New → Upload Plugin**) and activate it.
+2. **Dispatch Calls → Settings** shows the **Webhook URL** and **Secret** to use.
 3. In ECRXN Dispatch, on the system (or just the group / trigger whose calls the site should show) → **Webhook**:
    that URL and secret, **Enabled**, audio file off. The starter keys are what the plugin reads.
-4. Put the homepage box on the homepage with a **Shortcode** block.
+4. Put the calls on your pages with a **Shortcode** block: `[ecrxn_latest_calls count="2"]` for a box with the
+   newest calls (the homepage), `[ecrxn_call_archive]` on a page of its own for every call with page buttons. The
+   box's **View the call archive** button finds that page by itself.
 
 If the site is https and ECRXN Dispatch is plain http, leave the plugin's **Play audio through this site** on:
 browsers won't play http audio on an https page, so the site passes the audio through when someone presses play.
