@@ -1593,6 +1593,17 @@ const NOTIFIERS = [
         { k: "attach_audio", label: "Also send the audio file (form data, file field \"audio\")", type: "switch" },
     ] },
 
+    { key: "webhook", name: "Webhook", icon: "bi-broadcast-pin", dest: "webhook_url", fields: [
+        { k: "webhook_url", label: "Webhook URL", type: "url", required: true, ph: "https://example.com/wp-json/ecrxn/v1/calls",
+          help: "Any address that takes a JSON POST, e.g. the ECRXN Dispatch Calls WordPress plugin." },
+        { k: "secret", label: "Secret", type: "password",
+          ph: s => s.webhook_secret ? "Blank = use the system's secret" : "Sent as Authorization: Bearer <secret>" },
+        { k: "fields", label: "JSON keys and values", type: "rows", add: "Add key",
+          cols: [{ k: "key", ph: "Key, e.g. departments" }, { k: "value", ph: "Value, e.g. {trigger_list}" }],
+          help: s => `No keys = use the system's webhook keys (${s.webhook_fields}). ` + TEMPLATE_HELP },
+        { k: "attach_audio", label: "Also send the audio file (form data, file field \"audio\")", type: "switch" },
+    ], note: "Posts the alert as JSON to your own address (a website, script or service). Same as Make without anything Make-specific." },
+
     { key: "pushover", name: "Pushover", icon: "bi-signpost-split-fill", dest: "pushover_group_token", fields: [
         { k: "pushover_group_token", label: "Group / user key", col: 6, required: true },
         { k: "pushover_app_token", label: "App token", type: "password", col: 6, required: true },

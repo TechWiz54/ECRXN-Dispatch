@@ -184,9 +184,24 @@
 
         // tone finder (Dashboard)
         if ((m = path.match(/^\/api\/tone-finder\/calls\/?$/))) {
-            const sid = query.get("radio_system_id");
-            const rows = S.calls.result.filter(c => !sid || +(S.call_details[c.call_id]?.result.call.radio_system_id ?? sid) === +sid);
+            const sid = query.get("radio_system_id"), tid = query.get("trigger_id");
+            const fired = c => (S.call_details[c.call_id]?.result.tones || []).some(t =>
+                String(t.trigger_ids || "").split(",").map(Number).includes(+tid));
+            const rows = S.calls.result.filter(c => (!sid || +(S.call_details[c.call_id]?.result.call.radio_system_id ?? sid) === +sid)
+                                                   && (!tid || fired(c)));
             return { status: 200, body: { ...S.calls, result: rows, total: rows.length } };
+        }
+        if (path === "/api/tone-finder/unmatched/delete") {
+            // like the server: a call goes only when it has no other listed tone and no trigger fired in it
+            const keys = new Set(body.keys || []);
+            const gone = (S.unmatched || []).filter(g => keys.has(g.key));
+            S.unmatched = (S.unmatched || []).filter(g => !keys.has(g.key));
+            const still = new Set(S.unmatched.flatMap(g => g.call_ids || []).map(Number));
+            const ids = [...new Set(gone.flatMap(g => g.call_ids || []).map(Number))]
+                .filter(id => !still.has(id) && !(S.calls.result.find(c => +c.call_id === id) || {}).has_trigger);
+            S.calls.result = S.calls.result.filter(c => !ids.includes(+c.call_id));
+            ids.forEach(i => delete S.call_details[i]);
+            return ok({ deleted_ids: ids, cleared_tones: 0, file_errors: [] }, `${ids.length} call(s) deleted.`);
         }
         if (path === "/api/tone-finder/calls/bulk-delete") {
             const ids = (body.call_ids || []).map(Number);
@@ -271,6 +286,14 @@
         }
 
         // settings tabs: /api/systems/<id>/<section>/settings
+        const mergeSection = (obj, sec, data) => {
+            Object.entries(data || {}).forEach(([k, v]) => {
+                if (k === "_csrf_token" || k === "radio_system_id") return;
+                let key = k.startsWith(sec + "_") ? k.slice(sec.length + 1) : k;
+                if (sec === "webhook" && key === "url") key = "webhook_url";
+                obj[key] = v;
+            });
+        };
         if ((m = rest.match(/^\/([a-z_]+)\/settings$/))) {
             const sec = m[1];
             s[sec] = s[sec] || {};

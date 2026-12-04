@@ -9,6 +9,7 @@ from icad_tone_detection import ToneDetectionResult
 from lib.discord_module import DiscordSender
 from lib.dispatch_text_render import build_context
 from lib.make_module import MakeSender
+from lib.webhook_module import WebhookSender
 from lib.n8n_module import N8nSender
 from lib.pushover_module import PushoverSender
 from lib.sqlite_module import SQLiteDatabase
@@ -165,6 +166,15 @@ def _dispatch_triggers(
             module_logger.debug("Make webhook disabled for system_id=%s", sid)
     except Exception:
         module_logger.exception("Make dispatch failed")
+
+    # ───────────────────────── Webhook ─────────────────────────
+    try:
+        hook = WebhookSender.from_system_row(system_row, logger=module_logger)
+        subset, ctx = for_channel("webhook") if hook.enabled else (None, None)
+        if ctx:
+            module_logger.info("Webhook dispatched: %s", hook.send(ctx))
+    except Exception:
+        module_logger.exception("Webhook dispatch failed")
 
     # ───────────────────────── n8n ─────────────────────────
     try:

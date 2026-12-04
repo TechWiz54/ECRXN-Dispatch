@@ -24,13 +24,14 @@ from lib.facebook_module import remove_background
 from lib.dispatch_text_render import build_context
 from lib.email_module import EmailSender
 from lib.make_module import MakeSender
+from lib.webhook_module import WebhookSender
 from lib.telegram_module import TelegramSender
 from lib.n8n_module import N8nSender
 from lib.system_module import (
     get_systems, add_system, delete_system, update_system_discord_settings,
     add_or_update_system_discord_field, delete_system_discord_field,
     reorder_system_discord_fields, add_or_update_system_make_field,
-    delete_system_make_field, update_system_make_settings,
+    delete_system_make_field, update_system_make_settings, update_system_webhook_settings,
     update_system_telegram_settings, update_system_tone_settings,
     update_system_general, update_system_pushover_settings,
     add_or_update_system_email, delete_system_email, update_system_email_settings,
@@ -1043,6 +1044,56 @@ def systems_make_test(radio_system_id: int):
             "enabled_field_count": len(enabled_fields),
         },
     ), 200
+
+# ======================================================================
+# Webhook settings (system)          GET | PATCH, and a test send
+# ======================================================================
+@api_systems.route("/<int:radio_system_id>/webhook/settings", methods=["GET", "PATCH"])
+@login_required
+@csrf_protect
+def systems_webhook_settings(radio_system_id: int):
+    """The system's Webhook notifier: URL, secret, keys and values (JSON body), also-send-audio."""
+    db = current_app.config["db"]
+    if request.method == "PATCH":
+        data = request.get_json(silent=True) if request.is_json else request.form.to_dict()
+        data = dict(data or {})
+        data["radio_system_id"] = radio_system_id
+        upd = update_system_webhook_settings(db, data)
+        if not upd["success"]:
+            return jsonify(success=False, message=upd["message"], result=[]), 400
+    res = get_systems(db, radio_system_id=radio_system_id, include_config=True)
+    ok = bool(res.get("success") and res.get("result"))
+    if not ok:
+        return jsonify(success=False, message="System not found.", result={}), 404
+    return jsonify(success=True, message="Webhook settings saved." if request.method == "PATCH" else "OK",
+                   result=res["result"][0].get("webhook") or {}), 200
+
+
+@api_systems.route("/<int:radio_system_id>/webhook/test", methods=["POST"])
+@login_required
+@csrf_protect
+def systems_webhook_test(radio_system_id: int):
+    """Send a test alert to the system's webhook (even while it's switched off)."""
+    db = current_app.config["db"]
+    ok, msg, system_row = _fetch_system_with_config(db, radio_system_id)
+    if not ok or not system_row:
+        return jsonify(success=False, message=msg or "System not found.", result=[]), 404
+    payload, fired_trigger_data, transcript_text, transcript_segments = _make_discord_test_data(radio_system_id)
+    tz = (system_row.get("timezone") or current_app.config.get("TIMEZONE") or "America/New_York")
+    ctx = build_context(system_row, payload, fired_trigger_data, detect_result=None,
+                        transcript_text=transcript_text, transcript_segments=transcript_segments, tz=tz)
+    ctx["is_test"] = True
+    hook = WebhookSender.from_system_row(system_row, logger=current_app.logger)
+    if not hook.settings.url:
+        return jsonify(success=False, message="Enter the webhook URL first.", result=[]), 400
+    if not hook.settings.fields:
+        return jsonify(success=False, message="Add at least one key and value to send.", result=[]), 400
+    hook.settings.enabled = True
+    if not hook.send(ctx, timeout_s=12, max_retries=0):
+        return jsonify(success=False, message="The webhook didn't accept the test (see the server log for its reply).",
+                       result=[]), 502
+    return jsonify(success=True, message="Test sent to the webhook.", result={"keys": len(hook.settings.fields)}), 200
+
 
 # ======================================================================
 # Pushover settings (system)         GET | PATCH

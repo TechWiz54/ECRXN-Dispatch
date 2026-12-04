@@ -34,9 +34,9 @@ SECRET_COLUMNS = {
     "api_key", "smtp_password", "pushover_group_token", "pushover_app_token", "telegram_bot_token",
     "discord_webhook_url", "make_webhook_url", "make_api_key", "transcribe_api_key", "n8n_webhook_url",
     "jwt_passphrase", "openai_api_key", "google_maps_api_key", "sftp_password", "s3_access_key_id",
-    "s3_secret_access_key", "facebook_page_token",
+    "s3_secret_access_key", "facebook_page_token", "webhook_url", "webhook_secret",
 }
-SECRET_JSON_KEYS = {"bot_token", "webhook_url", "api_key", "smtp_password", "jwt_passphrase", "page_token"}
+SECRET_JSON_KEYS = {"bot_token", "webhook_url", "api_key", "smtp_password", "jwt_passphrase", "page_token", "secret"}
 # Uploaded files aren't in the export
 FILE_COLUMNS = {"facebook_background", "combined_background"}
 FILE_JSON_KEYS = {"background"}

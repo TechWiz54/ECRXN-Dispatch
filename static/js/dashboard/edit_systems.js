@@ -138,6 +138,7 @@ function initEventListeners() {
                 populateUpdateTelegram(system_data);
                 populateUpdateDiscord(system_data);
                 populateUpdateMake(system_data);
+                populateUpdateWebhook(system_data);
                 populateUpdatePushover(system_data);
                 populateUpdateEmail(system_data);
                 populateUpdateTranscribe(system_data);
@@ -2663,6 +2664,14 @@ const INTEGRATION_TESTS = [
         watch: ["#makeWebhookURL", "#makeApiKey"]
     },
     {
+        key: "webhook",
+        btn: "#webhookSendTestBtn",
+        form: "#updateSystemWebhookForm",
+        endpoint: (id) => `/api/systems/${id}/webhook/test`,
+        canRun: () => !!val("#webhookURL"),
+        watch: ["#webhookURL"]
+    },
+    {
         key: "pushover",
         btn: "#pushoverSendTestBtn",
         form: "#updateSystemPushoverForm",
@@ -3140,3 +3149,72 @@ function updateStorageLocalPreview() {
 
 ["storageLocalPath", "storagePathPattern"].forEach(id =>
     document.getElementById(id)?.addEventListener("input", updateStorageLocalPreview));
+
+/*****************************************************
+ *               WEBHOOK (system)
+ *****************************************************/
+function webhookRowHtml(row = {}) {
+    return `<div class="d-flex gap-2 webhook-row">
+        <input class="form-control form-control-sm" data-col="key" placeholder="Key, e.g. departments" value="${_escHtml(row.key ?? "")}" aria-label="Key" style="max-width:14rem">
+        <input class="form-control form-control-sm" data-col="value" placeholder="Value, e.g. {trigger_list}" value="${_escHtml(row.value ?? "")}" aria-label="Value">
+        <button type="button" class="btn btn-sm btn-outline-danger" data-act="del" title="Remove" aria-label="Remove"><i class="bi bi-x-lg"></i></button>
+    </div>`;
+}
+
+function populateUpdateWebhook(system_data) {
+    const w = system_data.webhook || {};
+    const title = document.getElementById("webhookTabTitle");
+    if (title && system_data.system_name) title.textContent = `Webhook Settings - ${system_data.system_name}`;
+    document.getElementById("webhookEnabled").value = String(+(w.enabled || 0));
+    document.getElementById("webhookURL").value = w.webhook_url || "";
+    document.getElementById("webhookSecret").value = w.secret || "";
+    document.getElementById("webhookAttachAudio").checked = !!+(w.attach_audio || 0);
+    document.getElementById("webhookRows").innerHTML = (w.fields || []).map(webhookRowHtml).join("");
+    updateIntegrationTestButtonsState?.();
+}
+
+function gatherWebhookRows() {
+    return [...document.querySelectorAll("#webhookRows .webhook-row")].map(r => ({
+        key: r.querySelector('[data-col="key"]').value.trim(),
+        value: r.querySelector('[data-col="value"]').value,
+    })).filter(r => r.key || r.value.trim());
+}
+
+function wireWebhookTab() {
+    const form = document.getElementById("updateSystemWebhookForm");
+    if (!form) return;
+    document.getElementById("webhookAddRow").addEventListener("click", () => {
+        document.getElementById("webhookRows").insertAdjacentHTML("beforeend", webhookRowHtml());
+    });
+    document.getElementById("webhookRows").addEventListener("click", e => {
+        if (e.target.closest('[data-act="del"]')) e.target.closest(".webhook-row").remove();
+    });
+    document.getElementById("webhookSecretShow").addEventListener("click", () => {
+        const el = document.getElementById("webhookSecret");
+        el.type = el.type === "password" ? "text" : "password";
+    });
+    document.getElementById("webhookSecretNew").addEventListener("click", () => {
+        const bytes = new Uint8Array(24);
+        crypto.getRandomValues(bytes);
+        const el = document.getElementById("webhookSecret");
+        el.value = [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
+        el.type = "text";
+        updateIntegrationTestButtonsState?.();
+    });
+    form.addEventListener("submit", async ev => {
+        ev.preventDefault();
+        if (!currentSystemId) { showAlert("Select a system first.", "warning"); return; }
+        const resp = await apiJson(`/api/systems/${currentSystemId}/webhook/settings`, { method: "PATCH", body: {
+            _csrf_token: form.querySelector('[name=_csrf_token]').value,
+            webhook_enabled: +document.getElementById("webhookEnabled").value,
+            webhook_url: document.getElementById("webhookURL").value.trim(),
+            webhook_secret: document.getElementById("webhookSecret").value.trim(),
+            webhook_attach_audio: document.getElementById("webhookAttachAudio").checked ? 1 : 0,
+            webhook_fields: gatherWebhookRows(),
+        } });
+        if (!resp.success) { showAlert(resp.message, "danger"); return; }
+        populateUpdateWebhook({ webhook: resp.result });
+        showAlert(resp.message, "success");
+    });
+}
+document.addEventListener("DOMContentLoaded", wireWebhookTab);

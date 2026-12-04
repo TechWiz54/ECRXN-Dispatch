@@ -22,17 +22,18 @@ from lib.dispatch_text_render import build_context
 from lib.email_module import EmailSender
 from lib.facebook_module import FacebookSender
 from lib.make_module import MakeSender
+from lib.webhook_module import DEFAULT_FIELDS as WEBHOOK_DEFAULT_FIELDS, WebhookSender
 from lib.n8n_module import N8nSender
 from lib.pushover_module import PushoverSender
 from lib.telegram_module import TelegramSender
 
 module_logger = logging.getLogger("icad_dispatch.trigger_notifier_module")
 
-CHANNELS = ("telegram", "discord", "make", "email", "n8n", "facebook")
+CHANNELS = ("telegram", "discord", "make", "webhook", "email", "n8n", "facebook")
 # A trigger group's alert can also go to Pushover (a trigger's own Pushover lives in its own table)
-GROUP_CHANNELS = ("telegram", "discord", "make", "pushover", "email", "n8n", "facebook")
+GROUP_CHANNELS = ("telegram", "discord", "make", "webhook", "pushover", "email", "n8n", "facebook")
 # Channels a system can alert on (a trigger can be left out of each one)
-SYSTEM_CHANNELS = ("telegram", "discord", "make", "pushover", "email", "n8n", "facebook")
+SYSTEM_CHANNELS = ("telegram", "discord", "make", "webhook", "pushover", "email", "n8n", "facebook")
 # New triggers are in the system's alert on every channel (migrations 030 / 032 saved the older defaults
 # for the triggers made before then)
 SYSTEM_INCLUDE_DEFAULT = {c: 1 for c in SYSTEM_CHANNELS}
@@ -43,6 +44,7 @@ CHANNEL_FIELDS: Dict[str, Tuple[str, ...]] = {
     "telegram": ("channel_id", "bot_token", "message_body", "send_audio"),
     "discord":  ("webhook_url", "message", "embed_title", "embed_color", "embed_footer", "render_map", "attach_audio", "fields"),
     "make":     ("webhook_url", "api_key", "fields", "attach_audio"),
+    "webhook":  ("webhook_url", "secret", "fields", "attach_audio"),
     "email":    ("recipients", "subject", "body", "attach_audio", "own_server", "smtp_hostname", "smtp_port",
                  "smtp_username", "smtp_password", "email_address_from", "email_text_from"),
     "n8n":      ("webhook_url", "jwt_passphrase", "attach_audio"),
@@ -58,6 +60,7 @@ DESTINATION: Dict[str, Tuple[str, str]] = {
     "telegram": ("channel_id", "Enter the Telegram channel ID."),
     "discord":  ("webhook_url", "Enter the Discord webhook URL."),
     "make":     ("webhook_url", "Enter the Make webhook URL."),
+    "webhook":  ("webhook_url", "Enter the webhook URL."),
     "email":    ("recipients", "Enter at least one email address."),
     "n8n":      ("webhook_url", "Enter the n8n webhook URL."),
     "facebook": ("page_id", "Enter the Facebook Page ID."),
@@ -79,6 +82,7 @@ DEFAULT_TEMPLATES: Dict[str, Dict[str, Any]] = {
                             {"key": "timestamp_local", "value": "{timestamp_local}"},
                             {"key": "transcript", "value": "{transcript}"},
                             {"key": "audio_url", "value": "{audio_url}"}]},
+    "webhook":  {"fields": [dict(f) for f in WEBHOOK_DEFAULT_FIELDS]},
     "email":    {"subject": "Dispatch Alert",
                  "body": '{trigger_list} Alert at {timestamp_24}<br><br>{transcript}<br><br>'
                          '<a href="{audio_url}">Click for Dispatch Audio</a><br><br><a href="{stream_url}">Click Audio Stream</a>'},
@@ -116,6 +120,8 @@ def _system_templates(channel: str, system_row: Dict[str, Any]) -> Dict[str, Any
     if channel == "make":
         return {"fields": [{"key": f.get("field_key") or "", "value": f.get("field_value") or ""}
                            for f in s.get("fields") or [] if int(f.get("field_enabled", 1) or 0)]}
+    if channel == "webhook":
+        return {"fields": [dict(f) for f in s.get("fields") or []]}
     if channel == "email":
         return {"subject": s.get("email_alert_subject"), "body": s.get("email_alert_body")}
     if channel == "facebook":
@@ -225,7 +231,8 @@ def clean_channel_config(channel: str, data: Dict[str, Any]) -> Tuple[Optional[D
 
 
 def _clean_fields(channel: str, raw: Any) -> Tuple[List[Dict[str, Any]], Optional[str]]:
-    """Custom Make keys ({key, value}) or Discord embed fields ({label, value, inline}). Blank rows are dropped."""
+    """Custom Make / Webhook keys ({key, value}) or Discord embed fields ({label, value, inline}). Blank rows are dropped."""
+    keyed = channel in ("make", "webhook")
     if isinstance(raw, str):
         try:
             raw = json.loads(raw or "[]")
@@ -236,16 +243,16 @@ def _clean_fields(channel: str, raw: Any) -> Tuple[List[Dict[str, Any]], Optiona
     for row in raw or []:
         if not isinstance(row, dict):
             continue
-        name = str(row.get("key" if channel == "make" else "label") or "").strip()
+        name = str(row.get("key" if keyed else "label") or "").strip()
         value = str(row.get("value") or "").strip()
         if not name and not value:
             continue
         if not name or not value:
-            what = "key" if channel == "make" else "field"
-            return [], f"Each {what} needs both a {'key' if channel == 'make' else 'label'} and a value."
+            what = "key" if keyed else "field"
+            return [], f"Each {what} needs both a {'key' if keyed else 'label'} and a value."
         if len(name) > 256 or len(value) > 1024:
             return [], "A field is too long (names up to 256 characters, values up to 1024)."
-        if channel == "make":
+        if keyed:
             if name.lower() in seen:
                 return [], f"The key '{name}' is used twice."
             seen.add(name.lower())
@@ -414,6 +421,15 @@ def _row_for(channel: str, cfg: Dict[str, Any], system_row: Dict[str, Any]) -> D
             "fields": ([{"field_key": f["key"], "field_value": f["value"], "field_enabled": 1, "sort_order": i}
                         for i, f in enumerate(cfg["fields"])] if cfg.get("fields") else sys_cfg.get("fields") or []),
         }
+    elif channel == "webhook":
+        row["webhook"] = {
+            "enabled": 1,
+            "webhook_url": cfg.get("webhook_url"),
+            "secret": _pick(cfg.get("secret"), sys_cfg.get("secret")),
+            "attach_audio": int(cfg.get("attach_audio") or 0),
+            # the trigger's / group's own keys, or the system's when it has none
+            "fields": cfg.get("fields") or sys_cfg.get("fields") or [],
+        }
     elif channel == "email":
         own_server = bool(cfg.get("own_server")) and bool(cfg.get("smtp_hostname"))
         srv = cfg if own_server else {k: sys_cfg.get(k) for k in ("smtp_hostname", "smtp_port", "smtp_username", "smtp_password")}
@@ -505,6 +521,8 @@ def send_channel(channel: str, cfg: Dict[str, Any], system_row: Dict[str, Any], 
             ok = DiscordSender.from_system_row(row, logger=log).send(ctx, content=cfg.get("message") or None)
         elif channel == "make":
             ok = MakeSender.from_system_row(row, logger=log).send(ctx)
+        elif channel == "webhook":
+            ok = WebhookSender.from_system_row(row, logger=log).send(ctx)
         elif channel == "email":
             ok = EmailSender.from_system_row(row, logger=log).send(ctx)
         elif channel == "n8n":

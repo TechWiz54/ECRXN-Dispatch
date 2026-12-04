@@ -1,11 +1,12 @@
 # Alerts
 
-When a trigger fires, ECRXN Dispatch can send alerts through **Telegram, Discord, Pushover, Email, Facebook, Make
-and n8n**.
+When a trigger fires, ECRXN Dispatch can send alerts through **Telegram, Discord, Pushover, Email, Facebook, Make,
+Webhook and n8n**.
 
 - [System and trigger alerts](#system-and-trigger-alerts) · [A trigger's Notifiers tab](#a-triggers-notifiers-tab)
   · [Trigger groups](#trigger-groups)
-- [Sending the audio](#sending-the-audio-a-file-a-link-or-both) · [Facebook](#facebook) · [Placeholders](#placeholders)
+- [Sending the audio](#sending-the-audio-a-file-a-link-or-both) · [Webhook (your own website)](#webhook-your-own-website)
+  · [Facebook](#facebook) · [Placeholders](#placeholders)
 
 ---
 
@@ -51,7 +52,7 @@ own server, login and "from" address.
 - **Telegram, Pushover, Email, Facebook**: their own message, title, subject or post text.
 - **Discord**: a **Message** above the embed (e.g. `@here {trigger_list} dispatched`), the embed title, colour,
   footer and **Embed fields** (label, value, inline).
-- **Make**: your own **keys and values**, e.g. `message` = `{trigger_list} at {timestamp_24}`.
+- **Make** and **Webhook**: your own **keys and values**, e.g. `message` = `{trigger_list} at {timestamp_24}`.
 - **n8n** sends every placeholder. Its JWT settings come from the system.
 
 In a trigger's own alert, `{trigger_list}` is just that trigger's name, and `{stream_url}` is the trigger's own
@@ -117,6 +118,7 @@ Put `{audio_url}` anywhere in a message to include a link to the call audio. Mos
 | Telegram | **Send the audio file as a voice message** | A voice message with your message as its caption | A text message |
 | Discord | **Attach the audio file** | The MP3 is attached and plays in Discord (up to 10 MB) | Embed only |
 | Make | **Also send the audio file** | Form data: your keys plus the file in the field `audio` | JSON |
+| Webhook | **Also send the audio file** | Form data: your keys plus the file in the field `audio` | JSON |
 | n8n | **Also send the audio file** | Form data: every field plus the binary field `audio` | JSON |
 | Email | **Attach the audio file** | The MP3 is attached (up to 25 MB) | Message only |
 | Facebook | **Post as a video with the call audio** | A video of the audio over your background ([below](#facebook)) | A text post with a link |
@@ -126,6 +128,38 @@ Want both? Switch the file on and keep `{audio_url}` in the text.
 
 > **Make / n8n:** with the file on, the webhook receives `multipart/form-data` instead of JSON. Make hands you the
 > file for an *Upload* or *HTTP* module; n8n's Webhook node puts it under **Binary → audio**.
+
+---
+
+## Webhook (your own website)
+
+**Webhook** (on the system's Notifiers menu, and on each trigger group and trigger) sends the alert as JSON to any
+address: your own website, a script, or a service. It's Make without anything Make-specific.
+
+| Setting | What it does |
+|---|---|
+| **Webhook URL** | Where the alert is POSTed |
+| **Secret** | Optional; sent as `Authorization: Bearer <secret>` and `X-Webhook-Secret`, so the site can check it's you. **Generate** makes a random one |
+| **Keys and values** | The JSON sent. A new system starts with `departments`, `time`, `timestamp`, `audio_url`, `transcript`, `address`, `incident`, `talkgroup`, `system` |
+| **Also send the audio file** | Off = JSON. On = form data with the file in `audio` |
+
+A trigger or group left without a secret or keys uses the system's. Keys that come out empty are left out.
+
+### Calls on a WordPress site
+
+The **ECRXN Dispatch Calls** plugin (its own download, not part of this program) shows the calls on a WordPress
+site: a box for the homepage with the newest calls (`[ecrxn_latest_calls count="2"]`) and a call archive page with
+every call, filterable by department. Each call has a player that plays the audio from your ECRXN Dispatch server;
+no audio files are stored on the website.
+
+1. Install the plugin zip (**Plugins → Add New → Upload Plugin**) and activate it. It makes the archive page.
+2. **Settings → ECRXN Dispatch Calls** shows the **Webhook URL** and **Secret** to use.
+3. In ECRXN Dispatch, on the system (or just the group / trigger whose calls the site should show) → **Webhook**:
+   that URL and secret, **Enabled**, audio file off. The starter keys are what the plugin reads.
+4. Put the homepage box on the homepage with a **Shortcode** block.
+
+If the site is https and ECRXN Dispatch is plain http, leave the plugin's **Play audio through this site** on:
+browsers won't play http audio on an https page, so the site passes the audio through when someone presses play.
 
 ---
 

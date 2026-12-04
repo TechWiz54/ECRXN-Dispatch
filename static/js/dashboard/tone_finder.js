@@ -649,6 +649,19 @@ async function refreshSystemTriggers(force = false) {
     });
 
     systemTriggerIndex = {keys, raw: js.result || [], byKey, byId, systemId: sysId};
+    fillTriggerFilter();
+}
+
+/** The "All triggers" filter on Tone hits: the system's triggers, A-Z (keeps the picked one when it still exists). */
+function fillTriggerFilter() {
+    const sel = document.getElementById("triggerFilter");
+    if (!sel) return;
+    const keep = sel.value;
+    const list = [...(systemTriggerIndex?.raw || [])]
+        .sort((a, b) => String(a.alert_trigger_name || "").localeCompare(String(b.alert_trigger_name || ""), undefined, {numeric: true}));
+    sel.innerHTML = `<option value="">All triggers</option>` + list.map(t =>
+        `<option value="${Number(t.alert_trigger_id)}">${esc(t.alert_trigger_name || `Trigger ${t.alert_trigger_id}`)}</option>`).join("");
+    if (keep && list.some(t => String(t.alert_trigger_id) === keep)) sel.value = keep;
 }
 
 function toneKeysFromTrigger(tr) {
@@ -877,6 +890,8 @@ async function loadCalls(ev) {
     const triggerOnly = els.trigChk.checked;
     if (selectedToneType) params.append("tone_type", selectedToneType);
     if (triggerOnly) params.append("trigger_only", "1");
+    const trigFilter = document.getElementById("triggerFilter")?.value;
+    if (trigFilter) params.append("trigger_id", trigFilter);
 
     try {
         const resp = await fetch(`/api/tone-finder/calls?${params}`);
@@ -1117,7 +1132,16 @@ function initToneFinderPage() {
     els.sysSel.addEventListener("change", async () => {
         clearMainSelection();
         stopAndResetPlayer();
+        const tf = document.getElementById("triggerFilter");
+        if (tf) tf.value = "";
         await refreshSystemTriggers();
+        fillTriggerFilter();
+        maybeLoad();
+    });
+
+    document.getElementById("triggerFilter")?.addEventListener("change", () => {
+        clearMainSelection();
+        stopAndResetPlayer();
         maybeLoad();
     });
 
@@ -3243,6 +3267,7 @@ function setView(view) {
     document.getElementById("hitsView").classList.toggle("d-none", view !== "hits");
     document.getElementById("unmatchedView").classList.toggle("d-none", view !== "unmatched");
     els.trigChk?.closest(".col-6, .col-md-auto")?.classList.toggle("d-none", view !== "hits");   // only means something for hits
+    document.querySelector(".tf-trigger-filter")?.classList.toggle("d-none", view !== "hits");
     try { localStorage.setItem(VIEW_KEY, view); } catch { /* storage blocked */ }
     if (view === "unmatched") {
         renderUnmatched();
@@ -3295,20 +3320,24 @@ function renderUnmatched() {
     if (!unmatchedTable) {
         unmatchedTable = new DataTable("#unmatchedTable", {
             responsive: { details: false },
-            order: [[5, "desc"]],
+            order: [[6, "desc"]],
             pageLength: 25,
             language: { emptyTable: "Every tone heard in this time has a trigger." },
             columnDefs: [
-                { targets: [4], orderable: false, searchable: false },
-                { targets: [5], visible: false },
-                { targets: [2], orderData: [5] },
-                { targets: [0, 4], responsivePriority: 1 },
-                { targets: [1], responsivePriority: 2 },
-                { targets: [2, 3], responsivePriority: 3 },
+                { targets: [0, 5], orderable: false, searchable: false },
+                { targets: [6], visible: false },
+                { targets: [3], orderData: [6] },
+                { targets: [0, 1, 5], responsivePriority: 1 },
+                { targets: [2], responsivePriority: 2 },
+                { targets: [3, 4], responsivePriority: 3 },
             ],
         });
     }
+    // keep the ticks of groups that are still listed
+    const listed = new Set(shown.map(({ g }) => g.key));
+    [...unmatchedSel].forEach(k => { if (!listed.has(k)) unmatchedSel.delete(k); });
     const rows = shown.map(({ g, i }) => [
+        `<input type="checkbox" class="form-check-input" data-unmatched-sel="${esc(g.key)}" aria-label="Select"${unmatchedSel.has(g.key) ? " checked" : ""}>`,
         `<span class="fw-semibold">${esc(unmatchedLabel(g))}</span>`,
         `${g.count}×`,
         `<span title="${esc(new Date(g.last_epoch * 1000).toLocaleString())}">${esc(ago(g.last_epoch))}</span>`,
@@ -3335,6 +3364,23 @@ function renderUnmatched() {
     unmatchedTable.clear();
     if (rows.length) unmatchedTable.rows.add(rows);
     unmatchedTable.draw(false);
+    updateUnmatchedSelection();
+}
+
+const unmatchedSel = new Set();       // keys of the tone groups ticked for "Delete selected"
+
+function updateUnmatchedSelection() {
+    const n = unmatchedSel.size;
+    const c = document.getElementById("unmatchedSelCount");
+    if (c) c.textContent = n;
+    const btn = document.getElementById("unmatchedBulkDeleteBtn");
+    if (btn) btn.disabled = n === 0;
+    const all = document.getElementById("unmatchedSelectAll");
+    if (all) {
+        const boxes = [...document.querySelectorAll("#unmatchedTable [data-unmatched-sel]")];
+        all.checked = boxes.length > 0 && boxes.every(b => b.checked);
+        all.indeterminate = !all.checked && boxes.some(b => b.checked);
+    }
 }
 
 /** A detached tone row (the shape the add-trigger code reads) for one group. */
@@ -3367,10 +3413,12 @@ document.addEventListener("DOMContentLoaded", () => {
         const btn = ev.currentTarget;
         btn.disabled = true;
         try {
-            const r = await fetch("/api/tone-finder/calls/bulk-delete", {
+            const r = await fetch("/api/tone-finder/unmatched/delete", {
                 method: "POST",
                 headers: { "Accept": "application/json", "Content-Type": "application/json", "X-CSRFToken": getCsrf() },
-                body: JSON.stringify({ call_ids: g.call_ids }),
+                body: JSON.stringify({ radio_system_id: Number(els.sysSel.value),
+                                       days: Number(document.getElementById("unmatchedDays").value || 30),
+                                       keys: g.map(x => x.key) }),
             });
             const js = await r.json();
             if (!js.success) throw new Error(js.message || "API error");
@@ -3379,6 +3427,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 if (currentPlayingId && String(currentPlayingId) === String(id)) stopIfDeleted(id);
             });
             bootstrap.Modal.getInstance(delModal)?.hide();
+            g.forEach(x => unmatchedSel.delete(x.key));
             showAlert(js.message || "Deleted.", "success");
             await Promise.all([loadUnmatched(), loadCalls()]);
         } catch (e) {
@@ -3390,16 +3439,39 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     });
 
+    const askDelete = list => {
+        if (!list.length) return;
+        deleting = list;
+        document.getElementById("unmatchedDeleteCount").textContent = new Set(list.flatMap(x => x.call_ids || [])).size;
+        document.getElementById("unmatchedDeleteTone").textContent = list.length === 1
+            ? unmatchedLabel(list[0]) + (list[0].talkgroups.length
+                ? ` (talkgroup${list[0].talkgroups.length > 1 ? "s" : ""} ${list[0].talkgroups.join(", ")})` : "")
+            : `one of these ${list.length} tones`;
+        bootstrap.Modal.getOrCreateInstance(delModal).show();
+    };
+    document.getElementById("unmatchedBulkDeleteBtn").addEventListener("click", () =>
+        askDelete(unmatchedGroups.filter(g => unmatchedSel.has(g.key))));
+    document.getElementById("unmatchedSelectAll").addEventListener("change", ev => {
+        document.querySelectorAll("#unmatchedTable [data-unmatched-sel]").forEach(b => {
+            b.checked = ev.target.checked;
+            if (b.checked) unmatchedSel.add(b.dataset.unmatchedSel); else unmatchedSel.delete(b.dataset.unmatchedSel);
+        });
+        updateUnmatchedSelection();
+    });
+    view.addEventListener("change", ev => {
+        const box = ev.target.closest("[data-unmatched-sel]");
+        if (!box) return;
+        if (box.checked) unmatchedSel.add(box.dataset.unmatchedSel); else unmatchedSel.delete(box.dataset.unmatchedSel);
+        updateUnmatchedSelection();
+    });
+
     view.addEventListener("click", ev => {
+        if (ev.target.closest("[data-unmatched-sel]") || ev.target.closest("#unmatchedSelectAll")) return;
         const del = ev.target.closest("[data-unmatched-del]");
         if (del) {
             const g = unmatchedGroups[Number(del.dataset.unmatchedDel)];
             if (!g || !g.call_ids?.length) return;
-            deleting = g;
-            document.getElementById("unmatchedDeleteCount").textContent = g.call_ids.length;
-            document.getElementById("unmatchedDeleteTone").textContent = unmatchedLabel(g)
-                + (g.talkgroups.length ? ` (talkgroup${g.talkgroups.length > 1 ? "s" : ""} ${g.talkgroups.join(", ")})` : "");
-            bootstrap.Modal.getOrCreateInstance(delModal).show();
+            askDelete([g]);
             return;
         }
         const add = ev.target.closest("[data-unmatched-add]");

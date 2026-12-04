@@ -22,7 +22,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from flask import Blueprint, request, jsonify, current_app, render_template
-from lib.unmatched_tones import unmatched_tones
+from lib.unmatched_tones import unmatched_tones, group_key as unmatched_group_key, plan_delete as plan_unmatched_delete
 from ..decorators import login_required, csrf_protect
 
 bp_tone = Blueprint("api_tone_finder", __name__)
@@ -52,6 +52,10 @@ def list_calls():
         return _err("invalid tone_type", 400)
 
     trigger_only = request.args.get("trigger_only") in ("1", "true", "yes")
+    try:
+        trigger_id = int(request.args.get("trigger_id") or 0)
+    except ValueError:
+        return _err("invalid trigger_id", 400)
 
     limit  = max(1, min(int(request.args.get("limit", 100)), 500))
     offset = max(0, int(request.args.get("offset", 0)))
@@ -67,6 +71,10 @@ def list_calls():
         tone_filter.append("cte.matches_trigger = 1")
 
     where_extra = f"AND {' AND '.join(tone_filter)}" if tone_filter else ""
+    # only calls where this trigger fired (to find a department's earlier pages)
+    if trigger_id:
+        where_extra += " AND cr.call_id IN (SELECT call_id FROM trigger_fires WHERE alert_trigger_id = ?)"
+        params.append(trigger_id)
 
     sql = f"""
         SELECT cr.call_id,
@@ -193,6 +201,9 @@ def list_unmatched():
     except RuntimeError as e:
         current_app.config["logger"].error("unmatched tones query failed: %s", e)
         return _err("DB error", 500)
+    for g in groups:
+        g["key"] = unmatched_group_key(g)      # what Delete sends back
+        g.pop("event_ids", None)
     return jsonify(success=True, result=groups)
 
 
@@ -386,6 +397,109 @@ def delete_call(call_id: int):
     return jsonify(success=True,
                    message=f"Call {call_id} deleted.",
                    result={})
+
+# ───────────────────────────────────────────────────────────────
+#  POST /api/tone-finder/unmatched/delete
+#  {radio_system_id, days, keys: [...]} - delete "tones without a trigger"
+# ───────────────────────────────────────────────────────────────
+@bp_tone.route("/unmatched/delete", methods=["POST"])
+@login_required
+@csrf_protect
+def delete_unmatched():
+    """Delete tone groups from "Tones without a trigger" (one, or many at once). A call is deleted only when every
+    tone in it is being deleted; a call that has other tones keeps them (only these tones are cleared from it), so
+    a call with two unknown tones stays listed under the other one until that's dealt with too."""
+    db = current_app.config["db"]
+    logger = current_app.config["logger"]
+    body = request.get_json(silent=True) or {}
+    try:
+        rsid = int(body["radio_system_id"])
+        days = max(1, min(int(body.get("days", 30)), 365))
+    except (KeyError, TypeError, ValueError):
+        return _err("radio_system_id (int) is required", 400)
+    keys = [str(k) for k in (body.get("keys") or []) if isinstance(k, (str, int))][:2000]
+    if not keys:
+        return _err("Pick at least one tone.", 400)
+    try:
+        plan = plan_unmatched_delete(db, rsid, days, keys)
+    except RuntimeError as e:
+        logger.error("unmatched delete plan failed: %s", e)
+        return _err("DB error", 500)
+    cleared = 0
+    for i in range(0, len(plan["clear_events"]), 400):
+        chunk = plan["clear_events"][i:i + 400]
+        res = db.execute_commit(f"DELETE FROM call_tone_events WHERE tone_event_id IN ({','.join('?' * len(chunk))})",
+                                chunk, return_row_id=False, return_count=True)
+        if not res["success"]:
+            logger.error("unmatched delete: clearing tones failed: %s", res["message"])
+            return _err("DB error while deleting", 500)
+        cleared += int(res.get("result") or 0)
+    deleted_ids, _missing, file_errors = _delete_calls(db, logger, plan["delete_calls"])
+    if deleted_ids is None:
+        return _err("DB error while deleting", 500)
+    parts = []
+    if deleted_ids:
+        parts.append(f"{len(deleted_ids)} call(s) deleted")
+    if cleared:
+        parts.append(f"{cleared} tone(s) cleared from calls that have other tones (those calls were kept)")
+    return jsonify(success=True, message=("; ".join(parts) or "Nothing to delete") + ".",
+                   result={"deleted_ids": deleted_ids, "cleared_tones": cleared, "file_errors": file_errors})
+
+
+def _delete_calls(db, logger, ids):
+    """Delete calls (rows cascade) and their local audio files. (deleted_ids, not_found_ids, file_errors);
+    deleted_ids is None on a database error."""
+    ids = list(dict.fromkeys(int(x) for x in ids))
+    # SQLite variable limit ~999 → chunk
+    CHUNK = 200
+    deleted_ids, not_found_ids, file_errors = [], [], []
+
+    # We’ll select file paths first (per chunk), best-effort remove files, then delete rows.
+    for i in range(0, len(ids), CHUNK):
+        chunk = ids[i:i+CHUNK]
+        placeholders = ",".join("?" * len(chunk))
+
+        q = f"SELECT call_id, file_path FROM call_records WHERE call_id IN ({placeholders})"
+        res = db.execute_query(q, chunk, fetch_mode="all")
+        if not res["success"]:
+            logger.error("bulk delete: SELECT failed: %s", res["message"])
+            return None, [], []
+
+        found = {r["call_id"]: r["file_path"] for r in res["result"]}
+        not_found_ids.extend([cid for cid in chunk if cid not in found])
+
+        # delete local files (best-effort)
+        for cid, file_path in found.items():
+            try:
+                local_path = _resolve_local_audio_path(file_path)
+                if local_path is None:
+                    # remote or not under static/audio → skip
+                    logger.debug(
+                        "Skipping remote/non-local audio for call_id=%s, file_path=%r",
+                        cid, file_path,
+                    )
+                    continue
+
+                if local_path.exists():
+                    local_path.unlink()
+                else:
+                    logger.debug(
+                        "Local audio file not found for call_id=%s: %s",
+                        cid, local_path,
+                    )
+            except Exception as e:
+                file_errors.append({"call_id": cid, "error": str(e)})
+
+        # delete db rows (cascades)
+        dq = f"DELETE FROM call_records WHERE call_id IN ({placeholders})"
+        dres = db.execute_commit(dq, chunk, return_count=True)
+        if not dres["success"]:
+            logger.error("bulk delete: DELETE failed: %s", dres["message"])
+            return None, [], []
+
+        deleted_ids.extend(list(found.keys()))
+    return deleted_ids, not_found_ids, file_errors
+
 
 @bp_tone.route("/calls/bulk-delete", methods=["POST"])
 @login_required

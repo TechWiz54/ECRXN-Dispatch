@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 import re
@@ -7,6 +8,7 @@ from pathlib import Path
 from lib.facebook_module import background_info as fb_background_info
 from lib.sqlite_module import SQLiteDatabase
 from lib.system_talkgroups import normalize_talkgroups
+from lib.webhook_module import DEFAULT_FIELDS as WEBHOOK_DEFAULT_FIELDS, parse_fields as parse_webhook_fields
 from lib.utility import _generate_api_key, _norm_str
 
 module_logger = logging.getLogger("icad_dispatch.system_handler")
@@ -320,6 +322,14 @@ def add_system_default_settings(db: SQLiteDatabase, radio_system_id: int) -> Non
     if not ok["success"]:
         raise RuntimeError(f"n8n settings: {ok['message']}")
 
+    # 10b) webhook settings, with the starter keys (what the ECRXN Dispatch Calls WordPress plugin reads)
+    ok = db.execute_commit(
+        "INSERT INTO radio_system_webhook_settings (radio_system_id, webhook_fields) VALUES (?, ?)",
+        (radio_system_id, json.dumps(WEBHOOK_DEFAULT_FIELDS)),
+    )
+    if not ok["success"]:
+        raise RuntimeError(f"webhook settings: {ok['message']}")
+
     # 11) storage settings (default LOCAL)
     ok = db.execute_commit(
         "INSERT INTO radio_system_storage_settings (radio_system_id) VALUES (?)",
@@ -513,6 +523,14 @@ def get_systems(
                    rsn8n.jwt_ttl_s              AS n8n_jwt_ttl_s,
                    rsn8n.n8n_attach_audio       AS n8n_attach_audio,
 
+                   -- webhook
+                   rswh.webhook_setting_id      AS webhook_setting_id,
+                   rswh.webhook_enabled         AS webhook_enabled,
+                   rswh.webhook_url             AS webhook_url,
+                   rswh.webhook_secret          AS webhook_secret,
+                   rswh.webhook_attach_audio    AS webhook_attach_audio,
+                   rswh.webhook_fields          AS webhook_fields,
+
                    -- storage
                    rsst.storage_type            AS storage_type,
                    rsst.path_pattern            AS storage_path_pattern,
@@ -554,6 +572,7 @@ def get_systems(
                         LEFT JOIN radio_system_transcribe_settings rstr ON rs.radio_system_id = rstr.radio_system_id
                         LEFT JOIN radio_system_address_extraction_settings rsae ON rs.radio_system_id = rsae.radio_system_id
                         LEFT JOIN radio_system_n8n_settings      rsn8n ON rs.radio_system_id = rsn8n.radio_system_id
+                        LEFT JOIN radio_system_webhook_settings  rswh ON rs.radio_system_id = rswh.radio_system_id
                         LEFT JOIN radio_system_storage_settings rsst ON rs.radio_system_id = rsst.radio_system_id
                         LEFT JOIN radio_system_incident_classification_settings rsics ON rs.radio_system_id = rsics.radio_system_id \
                """
@@ -821,6 +840,16 @@ def get_systems(
                 "jwt_subject_template": row.get("n8n_jwt_subject_template"),
                 "jwt_ttl_s": int(row.get("n8n_jwt_ttl_s") or 300),
                 "attach_audio": int(row.get("n8n_attach_audio") or 0),
+            }
+
+            # Webhook
+            sys_obj["webhook"] = {
+                "webhook_setting_id": row.get("webhook_setting_id"),
+                "enabled": int(row.get("webhook_enabled") or 0),
+                "webhook_url": row.get("webhook_url"),
+                "secret": row.get("webhook_secret"),
+                "attach_audio": int(row.get("webhook_attach_audio") or 0),
+                "fields": parse_webhook_fields(row.get("webhook_fields")),
             }
 
             # Storage
@@ -1477,6 +1506,68 @@ def reorder_system_discord_fields(db: SQLiteDatabase, discord_setting_id: int, o
 # ===========================================================================
 # Make settings
 # ===========================================================================
+def update_system_webhook_settings(db: SQLiteDatabase, payload: dict) -> dict:
+    """
+    Save a system's Webhook settings (any keys left out are kept):
+      webhook_enabled, webhook_url, webhook_secret, webhook_attach_audio, webhook_fields ([{key, value}])
+    """
+    rsid = payload.get("radio_system_id")
+    if not rsid:
+        return {"success": False, "message": "radio_system_id required", "result": []}
+    cur = db.execute_query("SELECT * FROM radio_system_webhook_settings WHERE radio_system_id = ?", (rsid,),
+                           fetch_mode="one").get("result")
+    if not cur:
+        ins = db.execute_commit("INSERT INTO radio_system_webhook_settings (radio_system_id, webhook_fields) VALUES (?, ?)",
+                                (rsid, json.dumps(WEBHOOK_DEFAULT_FIELDS)))
+        if not ins.get("success"):
+            return {"success": False, "message": ins.get("message"), "result": []}
+        cur = db.execute_query("SELECT * FROM radio_system_webhook_settings WHERE radio_system_id = ?", (rsid,),
+                               fetch_mode="one").get("result") or {}
+
+    url = (payload.get("webhook_url") if "webhook_url" in payload else cur.get("webhook_url")) or ""
+    url = str(url).strip()
+    if url and not re.match(r"^https?://[^\s/]+", url, re.I):
+        return {"success": False, "message": "The webhook URL must start with http:// or https://", "result": []}
+    enabled = _bool_like(payload["webhook_enabled"]) if "webhook_enabled" in payload else int(cur.get("webhook_enabled") or 0)
+    if enabled and not url:
+        return {"success": False, "message": "Enter the webhook URL to turn the webhook on.", "result": []}
+    secret = payload.get("webhook_secret") if "webhook_secret" in payload else cur.get("webhook_secret")
+    secret = (str(secret).strip() or None) if secret is not None else None
+    attach = _bool_like(payload["webhook_attach_audio"]) if "webhook_attach_audio" in payload \
+        else int(cur.get("webhook_attach_audio") or 0)
+    if "webhook_fields" in payload:
+        raw = payload.get("webhook_fields") or []
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                return {"success": False, "message": "Keys and values weren't readable.", "result": []}
+        rows = []
+        for r in raw if isinstance(raw, list) else []:
+            if not isinstance(r, dict):
+                continue
+            k, v = str(r.get("key") or "").strip(), str(r.get("value") or "")
+            if not k and not v.strip():
+                continue
+            if not k or not v.strip():
+                return {"success": False, "message": "Each row needs both a key and a value.", "result": []}
+            if not re.match(r"^[A-Za-z0-9_.\-]{1,64}$", k):
+                return {"success": False, "message": f'Key "{k}": use letters, numbers, _ - . only.', "result": []}
+            rows.append({"key": k, "value": v[:4000]})
+        if len(rows) > 50:
+            return {"success": False, "message": "50 keys at most.", "result": []}
+        fields = rows
+    else:
+        fields = parse_webhook_fields(cur.get("webhook_fields"))
+    res = db.execute_commit(
+        "UPDATE radio_system_webhook_settings SET webhook_enabled = ?, webhook_url = ?, webhook_secret = ?, "
+        "webhook_attach_audio = ?, webhook_fields = ? WHERE radio_system_id = ?",
+        (enabled, url or None, secret, attach, json.dumps(fields), rsid))
+    if not res.get("success"):
+        return {"success": False, "message": res.get("message"), "result": []}
+    return {"success": True, "message": "Webhook settings saved.", "result": []}
+
+
 def update_system_make_settings(db: SQLiteDatabase, payload: dict):
     """
     PATCH-style updater for radio_system_make_settings.

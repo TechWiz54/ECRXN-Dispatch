@@ -148,7 +148,10 @@ triggers and alerts. If no system takes a talkgroup, the upload gets *talkgroup_
 
 **5. Watch calls arrive.** The **Dashboard** lists every call with tones (**Tone hits**) and refreshes every
 15 seconds. Switch to **Tones without a trigger** to see each tone heard that no trigger covers yet: how often,
-when and on which talkgroup, in pages you can sort and search. **Add trigger** turns one into a trigger (or adds
+when and on which talkgroup, in pages you can sort and search. Tick several and **Delete selected** clears them
+at once; a call that also has another tone (or one that fired a trigger) is kept, and only the deleted tones are
+cleared from it. On **Tone hits**, **All triggers** narrows the list to the calls one trigger fired in, handy for
+comparing a department's earlier pages. **Add trigger** turns one into a trigger (or adds
 it to an existing one), and it drops off the list. Its box also lets you pick the **groups** to put the new trigger in.
 
 **6. Set up alerts.** See [Alerts](alerts.md). Each system has its own alert settings, and each trigger can also

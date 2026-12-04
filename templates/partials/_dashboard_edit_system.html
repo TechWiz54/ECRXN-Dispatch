@@ -106,6 +106,13 @@
                     </li>
 
                     <li class="nav-item" role="presentation">
+                        <button class="nav-link ap-tabbtn" id="webhook-tab" data-bs-toggle="tab" data-bs-target="#webhook"
+                                type="button" role="tab" aria-controls="webhook" aria-selected="false">
+                            <i class="bi bi-broadcast-pin"></i><span class="tab-label">Webhook</span>
+                        </button>
+                    </li>
+
+                    <li class="nav-item" role="presentation">
                         <button class="nav-link ap-tabbtn" id="pushover-tab" data-bs-toggle="tab"
                                 data-bs-target="#pushover"
                                 type="button" role="tab" aria-controls="pushover" aria-selected="false">
@@ -1404,6 +1411,66 @@
                                 <tbody><!-- rows injected --></tbody>
                             </table>
                         </div>
+                    </div>
+
+                    <div class="tab-pane fade" id="webhook" role="tabpanel" aria-labelledby="webhook-tab">
+                        <h5 id="webhookTabTitle">Webhook Settings</h5>
+                        <p class="text-secondary small mb-0">Sends each alert as JSON to your own address: a website (e.g. the
+                            ECRXN Dispatch Calls WordPress plugin), a script or a service. Like Make, without anything
+                            Make-specific. Groups and triggers can send their own webhook too (Triggers page &rarr; Notifiers).</p>
+
+                        <form id="updateSystemWebhookForm" class="mt-4 input-form" autocomplete="off">
+                            <input type="hidden" name="_csrf_token" value="{{ csrf_token }}"/>
+                            <div class="row g-3">
+                                <div class="col-6 col-md-4">
+                                    <label class="form-label" for="webhookEnabled">Webhook</label>
+                                    <select id="webhookEnabled" class="form-select">
+                                        <option value="1">Enabled</option>
+                                        <option value="0">Disabled</option>
+                                    </select>
+                                </div>
+                                <div class="col-12">
+                                    <label class="form-label" for="webhookURL">Webhook URL</label>
+                                    <input class="form-control" type="url" id="webhookURL" placeholder="https://example.com/wp-json/ecrxn/v1/calls">
+                                </div>
+                                <div class="col-12 col-md-8">
+                                    <label class="form-label" for="webhookSecret">Secret (optional)</label>
+                                    <div class="input-group">
+                                        <input class="form-control" type="password" id="webhookSecret" autocomplete="new-password" spellcheck="false"
+                                               placeholder="Sent as Authorization: Bearer &lt;secret&gt;">
+                                        <button class="btn btn-outline-secondary" type="button" id="webhookSecretShow" title="Show / hide"><i class="bi bi-eye"></i></button>
+                                        <button class="btn btn-outline-secondary" type="button" id="webhookSecretNew" title="Make a random secret"><i class="bi bi-shuffle"></i> Generate</button>
+                                    </div>
+                                    <div class="form-text">Sent with every alert as <code>Authorization: Bearer &lt;secret&gt;</code> and
+                                        <code>X-Webhook-Secret</code>, so the receiving site can check it's really you.</div>
+                                </div>
+                                <div class="col-12">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="webhookAttachAudio">
+                                        <label class="form-check-label" for="webhookAttachAudio">Also send the audio file</label>
+                                    </div>
+                                    <div class="form-text">Off = JSON only (use <code>{audio_url}</code> for a link). On = form data with the file in <code>audio</code>.</div>
+                                </div>
+                                <div class="col-12">
+                                    <span class="form-label d-block">JSON keys and values</span>
+                                    <div id="webhookRows" class="d-flex flex-column gap-2 mb-2"></div>
+                                    <button type="button" id="webhookAddRow" class="btn btn-sm btn-outline-secondary"><i class="bi bi-plus-lg"></i> Add key</button>
+                                    <div class="form-text">Values can use placeholders like <code>{trigger_list}</code>, <code>{timestamp_readable}</code>,
+                                        <code>{audio_url}</code>, <code>{transcript}</code>, <code>{address}</code> (full list: docs/alerts.md &rarr; Placeholders).
+                                        The starter keys are what the WordPress plugin reads.</div>
+                                </div>
+                            </div>
+                            <div class="row mt-3">
+                                <div class="col-auto">
+                                    <button type="submit" id="webhookSaveBtn" class="btn btn-sm btn-success"><i class="bi bi-save"></i> Save</button>
+                                </div>
+                                <div class="col-auto">
+                                    <button type="button" id="webhookSendTestBtn" class="btn btn-sm btn-outline-primary ms-1" disabled>
+                                        <i class="bi bi-send-check"></i> Send Test
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
                     </div>
 
                     <div class="tab-pane fade" id="n8n" role="tabpanel" aria-labelledby="n8n-tab">

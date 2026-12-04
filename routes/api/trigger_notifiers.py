@@ -64,6 +64,8 @@ def _system_summary(system: dict) -> dict:
         "facebook_background": _bg_info(fb.get("background")),
         "discord_fields": len([f for f in (system.get("discord") or {}).get("fields") or [] if f.get("field_enabled")]),
         "make_fields": len([f for f in (system.get("make") or {}).get("fields") or [] if f.get("field_enabled")]),
+        "webhook_fields": len((system.get("webhook") or {}).get("fields") or []),
+        "webhook_secret": bool((system.get("webhook") or {}).get("secret")),
         # which of the system's own channels are switched on
         "enabled": {ch: bool(int((system.get(ch) or {}).get("enabled") or 0)) for ch in SYSTEM_CHANNELS},
     }

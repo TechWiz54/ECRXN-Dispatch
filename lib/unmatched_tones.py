@@ -84,7 +84,7 @@ def unmatched_tones(db, radio_system_id: int, days: int = 30) -> List[Dict[str, 
     since = int(time.time()) - max(1, int(days)) * 86400
     res = db.execute_query(
         """
-        SELECT cte.tone_type, cte.freq_a, cte.freq_b, cte.length_a_s, cte.length_b_s, cte.start_s, cte.end_s,
+        SELECT cte.tone_event_id, cte.tone_type, cte.freq_a, cte.freq_b, cte.length_a_s, cte.length_b_s, cte.start_s, cte.end_s,
                cte.json_payload, cte.matches_trigger, cr.call_id, cr.talkgroup, cr.start_epoch_s
         FROM   call_tone_events cte
         JOIN   call_records cr USING (call_id)
@@ -125,6 +125,7 @@ def unmatched_tones(db, radio_system_id: int, days: int = 30) -> List[Dict[str, 
             start, end = _num(row.get("start_s")) or 0.0, _num(row.get("end_s")) or 0.0
             g = {"type": ev["type"], "freq_a": a, "freq_b": b, "dtmf": ev["dtmf"], "count": 0, "talkgroups": [],
                  "call_ids": [],    # every call this tone was heard in (for Delete)
+                 "event_ids": [],   # the tone events themselves (Delete clears just these from calls with other tones)
                  # newest example (rows come newest first) - used to build the trigger
                  "last_epoch": row["start_epoch_s"], "last_call_id": row["call_id"],
                  "a_len": _num(row.get("length_a_s")) or _num(jp.get("tone_a_length")),
@@ -134,8 +135,45 @@ def unmatched_tones(db, radio_system_id: int, days: int = 30) -> List[Dict[str, 
                  "on_ms": jp.get("on_ms"), "off_ms": jp.get("off_ms")}
             groups.append(g)
         g["count"] += 1
+        g["event_ids"].append(row["tone_event_id"])
         if row["call_id"] not in g["call_ids"]:
             g["call_ids"].append(row["call_id"])
         if ev["talkgroup"] and ev["talkgroup"] not in g["talkgroups"] and len(g["talkgroups"]) < 5:
             g["talkgroups"].append(ev["talkgroup"])
     return groups
+
+
+def group_key(g: Dict[str, Any]) -> str:
+    """Stable name for a group (what the page sends back to delete it)."""
+    return f"{g['type']}|{g.get('freq_a') or ''}|{g.get('freq_b') or ''}|{g.get('dtmf') or ''}"
+
+
+def plan_delete(db, radio_system_id: int, days: int, keys: List[str]) -> Dict[str, List[int]]:
+    """What deleting these tone groups means, call by call: a call goes only when every tone in it (any type but
+    MDC) is one being deleted; a call with other tones (another unknown tone, or one that fired a trigger) stays
+    and only these tones are cleared from it. {"delete_calls": [...], "clear_events": [...]}"""
+    groups = unmatched_tones(db, radio_system_id, days)
+    wanted = set(keys or [])
+    chosen = [g for g in groups if group_key(g) in wanted]
+    events = {int(e) for g in chosen for e in g["event_ids"]}
+    calls = sorted({int(c) for g in chosen for c in g["call_ids"]})
+    delete_calls: List[int] = []
+    clear_events: List[int] = []
+    for i in range(0, len(calls), 400):
+        chunk = calls[i:i + 400]
+        res = db.execute_query(
+            f"SELECT call_id, tone_event_id FROM call_tone_events WHERE call_id IN ({','.join('?' * len(chunk))}) "
+            f"AND tone_type != 'mdc'", chunk, fetch_mode="all")
+        if not res.get("success"):
+            raise RuntimeError(res.get("message") or "query failed")
+        by_call: Dict[int, List[int]] = {}
+        for r in res.get("result") or []:
+            by_call.setdefault(int(r["call_id"]), []).append(int(r["tone_event_id"]))
+        for cid in chunk:
+            evs = by_call.get(cid, [])
+            if evs and all(e in events for e in evs):
+                delete_calls.append(cid)
+            else:
+                clear_events.extend(e for e in evs if e in events)
+    return {"delete_calls": delete_calls, "clear_events": clear_events}
+
