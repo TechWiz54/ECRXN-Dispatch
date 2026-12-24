@@ -84,7 +84,15 @@ Get-ChildItem (Join-Path $Stage 'pydeps') -Recurse -Directory -Filter '__pycache
 
 Step "Bundling ffmpeg"
 $ffZip = Join-Path $Cache 'ffmpeg-win64-gpl.zip'
-Get-File 'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip' $ffZip
+# FFmpeg-Builds (was BtbN) no longer keeps a fixed "latest" release: take the newest dated build's stable static zip (ffmpeg-n9.1-...-win64-gpl-9.1.zip)
+$ghHeaders = @{ 'User-Agent' = 'ECRXN-Dispatch-build' }
+if ($env:GITHUB_TOKEN) { $ghHeaders['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
+$ffAsset = Invoke-RestMethod -Uri 'https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases?per_page=5' -Headers $ghHeaders |
+    ForEach-Object { $_.assets } | Where-Object { $_.name -match '^ffmpeg-n[\d.]+-.*-win64-gpl-[\d.]+\.zip$' } |
+    Sort-Object { [version]($_.name -replace '^.*-win64-gpl-([\d.]+)\.zip$', '$1') } -Descending | Select-Object -First 1
+if (-not $ffAsset) { throw "No ffmpeg win64-gpl build found at FFmpeg-Builds/FFmpeg-Builds." }
+Write-Host "    $($ffAsset.name)"
+Get-File $ffAsset.browser_download_url $ffZip
 $ffTmp = Join-Path $Cache 'ffmpeg'
 Remove-Item -Recurse -Force $ffTmp -ErrorAction SilentlyContinue
 Expand-Archive $ffZip $ffTmp -Force

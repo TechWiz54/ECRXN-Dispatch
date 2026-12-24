@@ -40,6 +40,8 @@ jobs:
         run: choco install innosetup -y --no-progress
       - name: Build ECRXN-Dispatch-Setup.exe
         shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME -replace '^v', '' } else { '0.0.0-test' }
           ./.github/windows-installer/build.ps1 -Version $version
