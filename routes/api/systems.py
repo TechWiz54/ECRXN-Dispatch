@@ -2857,6 +2857,18 @@ def _seed_default_channel_fields(db, radio_system_id: int) -> None:
     _seed_default_discord_fields_if_empty(db, radio_system_id)
     _seed_default_make_fields_if_empty(db, radio_system_id)
 
+def _current_audio_url(stored: str) -> str:
+    """A call's saved audio link uses the BASE_URL it was recorded under; a local file's link is rebuilt with today's
+    (so a test after moving to a new address doesn't send the old one). SFTP/S3 links are left alone."""
+    from urllib.parse import urlparse
+    from lib.file_storage_module import _build_audio_url
+    path = urlparse(stored or "").path
+    archive = Path(current_app.config.get("AUDIO_ARCHIVE_PATH") or "static/audio")    # <root>/static/audio
+    if path.startswith("/static/audio/") and (archive / path[len("/static/audio/"):]).is_file():
+        return _build_audio_url(path)
+    return stored
+
+
 def _make_discord_test_data(radio_system_id: int) -> tuple[dict, list[dict], str, list[dict]]:
     """
     Returns: (payload, fired_triggers, transcript_text, transcript_segments)
@@ -2874,7 +2886,7 @@ def _make_discord_test_data(radio_system_id: int) -> tuple[dict, list[dict], str
         "SELECT file_path FROM call_records WHERE radio_system_id = ? ORDER BY call_id DESC LIMIT 1",
         (radio_system_id,), fetch_mode="one")
     if last.get("success") and (last.get("result") or {}).get("file_path"):
-        payload["audio_url"] = last["result"]["file_path"]
+        payload["audio_url"] = _current_audio_url(last["result"]["file_path"])
 
     fired = deepcopy(alert_test_fired_trigger)
     for t in fired:
